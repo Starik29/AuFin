@@ -19,3 +19,11 @@
 
 ## Communication
 - The owner speaks Russian: reply in Russian, in plain language.
+
+## Decisions (MVP)
+- Direction: Finnish -> Russian only.
+- Single user (the owner); no registration. Protect with a simple access code.
+- Recording limit: 2 minutes (may grow later: chunking or direct upload to storage).
+- Speech-to-text: OpenAI (check current transcribe model, older ones are being retired).
+- Translation: Anthropic Claude.
+- API keys live only in Vercel environment variables, never in code or chat.
