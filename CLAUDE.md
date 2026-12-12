@@ -27,3 +27,8 @@
 - Speech-to-text: OpenAI (check current transcribe model, older ones are being retired).
 - Translation: Anthropic Claude.
 - API keys live only in Vercel environment variables, never in code or chat.
+
+## Environment variables (set in Vercel)
+- `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `ACCESS_CODE` (required).
+- `OPENAI_TRANSCRIBE_MODEL` (optional, default `gpt-transcribe`).
+- `/api/status` reports only whether each is set (true/false).
