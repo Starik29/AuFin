@@ -32,3 +32,6 @@
 - `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `ACCESS_CODE` (required).
 - `OPENAI_TRANSCRIBE_MODEL` (optional, default `gpt-transcribe`).
 - `/api/status` reports only whether each is set (true/false).
+- Gotcha: team-level "Shared" env vars in Vercel are NOT visible to the project
+  until linked to it (or added in the project's own settings). Any env change
+  needs a redeploy; pushing an empty commit to `main` triggers one.
