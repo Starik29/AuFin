@@ -82,6 +82,8 @@ function CodeScreen({ onAccepted }: { onAccepted: (code: string) => void }) {
       if (res.ok) {
         localStorage.setItem(CODE_KEY, code);
         onAccepted(code);
+      } else if (res.status === 503) {
+        setError("На сервере не задан ACCESS_CODE: проверьте переменные в Vercel.");
       } else {
         setError("Неверный код доступа.");
       }
