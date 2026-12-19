@@ -44,8 +44,13 @@
 - Then one-time purchases via Stripe Checkout (cards, Apple/Google Pay, MobilePay;
   MobilePay has no recurring payments, so no subscriptions):
   - translation packs (e.g. 20 / 100 translations, no expiry);
-  - time passes (e.g. 1 day / 1 week) with a fair-use cap (~100 translations/day).
+  - time passes (e.g. 1 day / 1 week) with a cap for the WHOLE pass period
+    (not per day): profiles.pass_until + profiles.pass_remaining.
 - Spend order per translation: free trial -> active pass -> pack balance.
+- Out-of-credits messages (translation_status.reason):
+  - trial_used_up -> "Закончились бесплатные переводы" (owner's wording)
+  - paid_used_up  -> "Закончились купленные переводы"
+  - pass_limit    -> "Исчерпан лимит пропуска"
 - Owner: Finnish toiminimi, VAT-exempt (< EUR 20k). Vercel must move to Pro
   before taking payments (Hobby is non-commercial).
 - Build order: 1) accounts + DB, 2) trial limit + usage tracking, 3) Stripe.
