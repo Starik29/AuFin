@@ -1,6 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+
+function subscribeOnline(callback: () => void) {
+  window.addEventListener("online", callback);
+  window.addEventListener("offline", callback);
+  return () => {
+    window.removeEventListener("online", callback);
+    window.removeEventListener("offline", callback);
+  };
+}
+
+/** true, пока у браузера есть сеть. */
+function useOnline(): boolean {
+  return useSyncExternalStore(subscribeOnline, () => navigator.onLine, () => true);
+}
 import { MAX_RECORDING_SECONDS } from "@/lib/config";
 
 type Message = {
@@ -122,6 +136,7 @@ function CodeScreen({ onAccepted }: { onAccepted: (code: string) => void }) {
 }
 
 function Chat({ code, onLogout }: { code: string; onLogout: () => void }) {
+  const online = useOnline();
   const [messages, setMessages] = useState<Message[]>([]);
   const [phase, setPhase] = useState<Phase>("idle");
   const [seconds, setSeconds] = useState(0);
@@ -215,6 +230,10 @@ function Chat({ code, onLogout }: { code: string; onLogout: () => void }) {
   }, []);
 
   async function start() {
+    if (!navigator.onLine) {
+      flash("Нет подключения к интернету.");
+      return;
+    }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
       flash("Этот браузер не умеет записывать звук.");
       return;
@@ -290,6 +309,12 @@ function Chat({ code, onLogout }: { code: string; onLogout: () => void }) {
         </div>
       </header>
 
+      {!online && (
+        <div role="alert" className="bg-amber-100 px-4 py-2 text-center text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+          Нет подключения к интернету. Запись и перевод недоступны, чат сохранён.
+        </div>
+      )}
+
       <main className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
         {messages.length === 0 && (
           <p className="mt-16 text-center text-zinc-500">
@@ -328,7 +353,7 @@ function Chat({ code, onLogout }: { code: string; onLogout: () => void }) {
         </div>
         <button
           onClick={phase === "recording" ? stop : start}
-          disabled={phase === "processing"}
+          disabled={phase === "processing" || (!online && phase !== "recording")}
           aria-label={phase === "recording" ? "Остановить запись и перевести" : "Начать запись"}
           className={`flex h-20 w-20 items-center justify-center rounded-full text-white shadow-lg transition active:scale-95 disabled:opacity-50 ${
             phase === "recording" ? "animate-pulse bg-red-600" : "bg-zinc-900 dark:bg-zinc-100 dark:text-zinc-900"
