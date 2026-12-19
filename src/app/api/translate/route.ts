@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI, { toFile } from "openai";
-import { ACCESS_CODE_HEADER, isAccessCodeValid } from "@/lib/auth";
+import { createSupabaseServer } from "@/lib/supabase/server";
+import { supabaseConfigured } from "@/lib/supabase/env";
 import { MAX_AUDIO_BYTES } from "@/lib/config";
 
 export const maxDuration = 60;
@@ -32,8 +33,23 @@ function extensionFor(mime: string): string {
 }
 
 export async function POST(request: Request) {
-  if (!isAccessCodeValid(request.headers.get(ACCESS_CODE_HEADER))) {
-    return fail(401, "Неверный код доступа.");
+  if (!supabaseConfigured) {
+    return fail(500, "Не настроено подключение к Supabase.");
+  }
+  const supabase = await createSupabaseServer();
+  const { data: claims } = await supabase.auth.getClaims();
+  if (!claims?.claims?.sub) {
+    return fail(401, "Войдите в аккаунт.");
+  }
+
+  // Есть ли у пользователя доступные переводы.
+  const { data: status, error: statusError } = await supabase.rpc("translation_status");
+  if (statusError) {
+    console.error("translation_status failed", statusError);
+    return fail(500, "Не удалось проверить баланс переводов.");
+  }
+  if (!status?.allowed) {
+    return Response.json({ error: "no_credits", reason: status?.reason ?? "no_credits", status }, { status: 402 });
   }
   if (!process.env.OPENAI_API_KEY) {
     return fail(500, "Не задан ключ OPENAI_API_KEY в настройках Vercel.");
@@ -56,6 +72,9 @@ export async function POST(request: Request) {
   if (audio.size > MAX_AUDIO_BYTES) {
     return fail(413, "Запись слишком большая.");
   }
+
+  const rawSeconds = Number(form.get("seconds"));
+  const audioSeconds = Number.isFinite(rawSeconds) && rawSeconds > 0 ? Math.round(rawSeconds) : null;
 
   let context: string[] = [];
   const rawContext = form.get("context");
@@ -134,5 +153,12 @@ export async function POST(request: Request) {
     return Response.json({ finnish, russian: "", error: "Не удалось перевести текст." });
   }
 
-  return Response.json({ finnish, russian });
+  // Перевод получен: списываем его и возвращаем новый баланс.
+  if (russian) {
+    const { error: consumeError } = await supabase.rpc("consume_translation", { p_audio_seconds: audioSeconds });
+    if (consumeError) console.error("consume_translation failed", consumeError);
+  }
+  const { data: newStatus } = await supabase.rpc("translation_status");
+
+  return Response.json({ finnish, russian, status: newStatus });
 }

@@ -15,7 +15,12 @@ function subscribeOnline(callback: () => void) {
 function useOnline(): boolean {
   return useSyncExternalStore(subscribeOnline, () => navigator.onLine, () => true);
 }
+import Link from "next/link";
+import type { User } from "@supabase/supabase-js";
 import { MAX_RECORDING_SECONDS } from "@/lib/config";
+import { balanceLabel, blockedMessage, type TranslationStatus } from "@/lib/status";
+import { getSupabase } from "@/lib/supabase/client";
+import { supabaseConfigured } from "@/lib/supabase/env";
 
 type Message = {
   id: string;
@@ -27,7 +32,6 @@ type Message = {
 
 type Phase = "idle" | "recording" | "processing";
 
-const CODE_KEY = "aufin.accessCode";
 const CHAT_KEY = "aufin.chat";
 
 function pickMimeType(): string | undefined {
@@ -58,89 +62,65 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 export default function Translator() {
-  const [code, setCode] = useState<string | null>(null);
-  const [ready, setReady] = useState(false);
+  // undefined: ещё проверяем вход; null: не вошёл.
+  const [user, setUser] = useState<User | null | undefined>(supabaseConfigured ? undefined : null);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- read browser storage once on mount
-    setCode(localStorage.getItem(CODE_KEY));
-    setReady(true);
+    if (!supabaseConfigured) return;
+    const supabase = getSupabase();
+    supabase.auth.getUser().then(({ data }) => setUser(data.user ?? null));
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => setUser(session?.user ?? null));
+    return () => data.subscription.unsubscribe();
   }, []);
 
-  if (!ready) return null;
-  if (!code) return <CodeScreen onAccepted={setCode} />;
+  if (!supabaseConfigured) {
+    return (
+      <main className="flex flex-1 items-center justify-center p-6 text-center text-zinc-500">
+        Не настроено подключение к Supabase: проверьте переменные в Vercel.
+      </main>
+    );
+  }
+  if (user === undefined) return null;
+  if (!user) return <Welcome />;
   return (
     <Chat
-      code={code}
-      onLogout={() => {
-        localStorage.removeItem(CODE_KEY);
-        setCode(null);
+      email={user.email ?? ""}
+      onLogout={async () => {
+        sessionStorage.removeItem(CHAT_KEY);
+        await getSupabase().auth.signOut();
       }}
     />
   );
 }
 
-function CodeScreen({ onAccepted }: { onAccepted: (code: string) => void }) {
-  const [value, setValue] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
-    const code = value.trim();
-    if (!code) return;
-    setBusy(true);
-    setError("");
-    try {
-      const res = await fetch("/api/check-code", { method: "POST", headers: { "x-access-code": code } });
-      if (res.ok) {
-        localStorage.setItem(CODE_KEY, code);
-        onAccepted(code);
-      } else if (res.status === 503) {
-        setError("На сервере не задан ACCESS_CODE: проверьте переменные в Vercel.");
-      } else {
-        setError("Неверный код доступа.");
-      }
-    } catch {
-      setError("Нет связи с сервером.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
+function Welcome() {
   return (
     <main className="flex flex-1 items-center justify-center p-6">
-      <form onSubmit={submit} className="flex w-full max-w-sm flex-col gap-4">
-        <h1 className="text-center text-3xl font-semibold">AuFin</h1>
-        <p className="text-center text-zinc-500">Введите код доступа</p>
-        <input
-          type="password"
-          autoComplete="current-password"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          className="rounded-xl border border-zinc-300 bg-white px-4 py-3 text-lg text-zinc-900 outline-none focus:border-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-zinc-300"
-          placeholder="Код доступа"
-          aria-label="Код доступа"
-        />
-        {error && <p className="text-center text-sm text-red-600">{error}</p>}
-        <button
-          type="submit"
-          disabled={busy}
-          className="rounded-xl bg-zinc-900 py-3 text-lg font-medium text-white disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900"
-        >
-          {busy ? "Проверяю…" : "Войти"}
-        </button>
-      </form>
+      <div className="flex w-full max-w-sm flex-col gap-4 text-center">
+        <h1 className="text-3xl font-semibold">AuFin</h1>
+        <p className="text-lg text-zinc-600 dark:text-zinc-400">
+          Скажите фразу по-фински и получите текст с переводом на русский.
+        </p>
+        <p className="text-sm text-zinc-500">5 переводов бесплатно после регистрации.</p>
+        <Link href="/signup" className="rounded-xl bg-zinc-900 py-3 text-lg font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
+          Зарегистрироваться
+        </Link>
+        <Link href="/login" className="rounded-xl border border-zinc-300 py-3 text-lg font-medium dark:border-zinc-700">
+          Войти
+        </Link>
+      </div>
     </main>
   );
 }
 
-function Chat({ code, onLogout }: { code: string; onLogout: () => void }) {
+function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
   const online = useOnline();
   const [messages, setMessages] = useState<Message[]>([]);
   const [phase, setPhase] = useState<Phase>("idle");
   const [seconds, setSeconds] = useState(0);
   const [notice, setNotice] = useState("");
+  const [status, setStatus] = useState<TranslationStatus | null>(null);
+  const startedAtRef = useRef(0);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -168,6 +148,17 @@ function Chat({ code, onLogout }: { code: string; onLogout: () => void }) {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
+  // Баланс переводов: загружаем при входе.
+  useEffect(() => {
+    getSupabase()
+      .rpc("translation_status")
+      .then(({ data }) => {
+        if (data) setStatus(data as TranslationStatus);
+      });
+  }, []);
+
+  const blocked = status !== null && !status.allowed;
+
   const flash = useCallback((text: string) => {
     setNotice(text);
     setTimeout(() => setNotice(""), 2500);
@@ -184,18 +175,28 @@ function Chat({ code, onLogout }: { code: string; onLogout: () => void }) {
       const form = new FormData();
       form.append("audio", blob);
       form.append("context", JSON.stringify(messagesRef.current.slice(-5).map((m) => m.finnish)));
+      form.append("seconds", String((Date.now() - startedAtRef.current) / 1000));
       const time = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
       try {
         const res = await fetch("/api/translate", {
           method: "POST",
-          headers: { "x-access-code": code },
           body: form,
         });
         if (res.status === 401) {
           onLogout();
           return;
         }
-        const data = (await res.json()) as { finnish?: string; russian?: string; error?: string };
+        const data = (await res.json()) as {
+          finnish?: string;
+          russian?: string;
+          error?: string;
+          status?: TranslationStatus;
+        };
+        if (data.status) setStatus(data.status);
+        if (res.status === 402) {
+          flash(blockedMessage(data.status?.reason ?? null));
+          return;
+        }
         if (!res.ok) {
           flash(data.error || "Ошибка сервера.");
           return;
@@ -220,7 +221,7 @@ function Chat({ code, onLogout }: { code: string; onLogout: () => void }) {
         setPhase("idle");
       }
     },
-    [code, flash, onLogout],
+    [flash, onLogout],
   );
 
   const stop = useCallback(() => {
@@ -230,6 +231,10 @@ function Chat({ code, onLogout }: { code: string; onLogout: () => void }) {
   }, []);
 
   async function start() {
+    if (blocked) {
+      flash(blockedMessage(status?.reason ?? null));
+      return;
+    }
     if (!navigator.onLine) {
       flash("Нет подключения к интернету.");
       return;
@@ -266,6 +271,7 @@ function Chat({ code, onLogout }: { code: string; onLogout: () => void }) {
     };
     recorderRef.current = recorder;
     recorder.start(1000);
+    startedAtRef.current = Date.now();
     setSeconds(0);
     setPhase("recording");
     timerRef.current = setInterval(() => {
@@ -308,6 +314,20 @@ function Chat({ code, onLogout }: { code: string; onLogout: () => void }) {
           </button>
         </div>
       </header>
+
+      <div className="flex items-center justify-between gap-2 border-b border-zinc-200 px-4 py-1.5 text-xs text-zinc-500 dark:border-zinc-800">
+        <span className="truncate" title={email}>{email}</span>
+        <span className="whitespace-nowrap">{balanceLabel(status)}</span>
+      </div>
+
+      {blocked && (
+        <div role="alert" className="bg-zinc-100 px-4 py-3 text-center text-sm text-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">
+          <p className="font-medium">{blockedMessage(status?.reason ?? null)}</p>
+          {status?.reason !== "pass_daily_limit" && (
+            <p className="mt-1 text-zinc-500">Покупка пакетов и пропусков скоро будет доступна.</p>
+          )}
+        </div>
+      )}
 
       {!online && (
         <div role="alert" className="bg-amber-100 px-4 py-2 text-center text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
@@ -353,7 +373,7 @@ function Chat({ code, onLogout }: { code: string; onLogout: () => void }) {
         </div>
         <button
           onClick={phase === "recording" ? stop : start}
-          disabled={phase === "processing" || (!online && phase !== "recording")}
+          disabled={phase === "processing" || ((!online || blocked) && phase !== "recording")}
           aria-label={phase === "recording" ? "Остановить запись и перевести" : "Начать запись"}
           className={`flex h-20 w-20 items-center justify-center rounded-full text-white shadow-lg transition active:scale-95 disabled:opacity-50 ${
             phase === "recording" ? "animate-pulse bg-red-600" : "bg-zinc-900 dark:bg-zinc-100 dark:text-zinc-900"

@@ -23,7 +23,13 @@
 ## Decisions (MVP)
 - Direction: Finnish -> Russian only.
 - Accounts: open sign-up for anyone (Supabase Auth, email + password, email
-  confirmation required). Replaces the ACCESS_CODE gate once ready.
+  confirmation required). Pages: /signup, /login, /forgot-password,
+  /reset-password; email links land on /auth/confirm (token_hash or PKCE code).
+- Supabase project: West EU (Ireland). Schema lives in supabase/migrations;
+  the owner runs new migrations by hand in the SQL Editor.
+- /api/translate: requires a signed-in user, checks translation_status before
+  work (402 when out of credits) and calls consume_translation only after a
+  successful translation. No service-role key is used.
 - Database: Supabase Postgres, EU region, RLS on every table. No translation
   history stored (chat stays in the browser session only).
 - Recording limit: 2 minutes (may grow later: chunking or direct upload to storage).
@@ -32,7 +38,10 @@
 - API keys live only in Vercel environment variables, never in code or chat.
 
 ## Environment variables (set in Vercel)
-- `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `ACCESS_CODE` (required).
+- `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` (required, secret).
+- `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (required,
+  public; Vercel refuses "Sensitive" for NEXT_PUBLIC_*). Inlined at build time.
+- `ACCESS_CODE` is no longer used (replaced by accounts); can be deleted.
 - `OPENAI_TRANSCRIBE_MODEL` (optional, default `gpt-transcribe`).
 - `/api/status` reports only whether each is set (true/false).
 - Gotcha: team-level "Shared" env vars in Vercel are NOT visible to the project
