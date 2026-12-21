@@ -68,6 +68,15 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+/** Записи, которым уже скомандовали остановиться. */
+const stopRequested = new WeakSet<MediaRecorder>();
+
+function stopRecorder(recorder: MediaRecorder) {
+  if (recorder.state === "inactive") return;
+  stopRequested.add(recorder);
+  recorder.stop();
+}
+
 export default function Translator() {
   // undefined: ещё проверяем вход; null: не вошёл.
   const [user, setUser] = useState<User | null | undefined>(supabaseConfigured ? undefined : null);
@@ -157,6 +166,8 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     stopping: false,
     aborted: false,
     inFlight: 0,
+    gotText: false,
+    gotError: false,
     queue: Promise.resolve() as Promise<void>,
   });
 
@@ -244,6 +255,10 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
   const finishIfIdle = useCallback(() => {
     const r = rec.current;
     if (r.stopping && r.inFlight === 0 && !r.recorder) {
+      if (!r.gotText && !r.gotError && !r.aborted) {
+        setNotice("Речь не распознана. Попробуйте говорить ближе к микрофону.");
+        setTimeout(() => setNotice(""), 5000);
+      }
       updateMessage(r.messageId, (m) => ({ ...m, pending: false }));
       setMessages((prev) => prev.filter((m) => m.id !== r.messageId || m.finnish || m.error));
       setPhase("idle");
@@ -278,6 +293,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         if (result.kind !== "error" && result.status) setStatus(result.status);
         if (result.kind === "ok") {
           if (result.finnish) {
+            rec.current.gotText = true;
             updateMessage(messageId, (m) => ({
               ...m,
               finnish: [m.finnish, result.finnish].filter(Boolean).join(" "),
@@ -291,6 +307,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
           flash(result.message, 6000);
           stopRecording();
         } else {
+          rec.current.gotError = true;
           updateMessage(messageId, (m) => ({ ...m, error: result.message }));
           flash(result.message);
         }
@@ -314,20 +331,40 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     });
     const chunks: Blob[] = [];
     const segmentStart = Date.now();
+    let segmentEnd = 0;
+    let stopped = false;
+    let flushed = false;
+    let done = false;
+
+    // Часть отправляется, когда пришёл весь звук. Обычно последний кусок звука приходит
+    // до события "stop", но Safari на iPhone иногда присылает его после: тогда ждём его.
+    const finalize = () => {
+      if (done) return;
+      done = true;
+      const blob = new Blob(chunks, { type: recorder.mimeType || r.mimeType || "audio/mp4" });
+      enqueue(blob, ((segmentEnd || Date.now()) - segmentStart) / 1000);
+      if (rec.current.recorder === recorder) {
+        rec.current.recorder = null;
+        if (rec.current.stopping) releaseAudio();
+      }
+      finishIfIdle();
+    };
     recorder.ondataavailable = (e) => {
       if (e.data.size > 0) chunks.push(e.data);
+      if (stopRequested.has(recorder)) flushed = true;
+      if (stopped) finalize();
     };
     recorder.onstop = () => {
-      const blob = new Blob(chunks, { type: recorder.mimeType || r.mimeType || "audio/mp4" });
-      enqueue(blob, (Date.now() - segmentStart) / 1000);
-      if (rec.current.recorder === recorder) rec.current.recorder = null;
-      finishIfIdle();
+      stopped = true;
+      segmentEnd = segmentEnd || Date.now();
+      if (flushed) finalize();
+      else setTimeout(finalize, 1500);
     };
     recorder.start();
     r.recorder = recorder;
     r.segmentStartedAt = segmentStart;
     r.silenceMs = 0;
-  }, [enqueue, finishIfIdle]);
+  }, [enqueue, finishIfIdle, releaseAudio]);
 
   /** Закончить текущую часть и сразу начать следующую. */
   const cutSegment = useCallback(() => {
@@ -346,7 +383,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         { once: true },
       );
     }
-    if (old && old.state !== "inactive") old.stop();
+    if (old) stopRecorder(old);
   }, [startSegment]);
 
   function stopRecording() {
@@ -358,8 +395,8 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     const recorder = r.recorder;
     setPhase("processing");
     if (recorder && recorder.state !== "inactive") {
-      recorder.addEventListener("stop", releaseAudio, { once: true });
-      recorder.stop();
+      // Микрофон отключается, когда весь звук последней части получен (см. finalize).
+      stopRecorder(recorder);
     } else {
       releaseAudio();
       r.recorder = null;
@@ -445,6 +482,8 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       stopping: false,
       aborted: false,
       inFlight: 0,
+      gotText: false,
+      gotError: false,
       queue: Promise.resolve(),
     };
     startSegment();
