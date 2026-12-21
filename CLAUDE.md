@@ -68,4 +68,9 @@
   - pass_daily_limit -> "Исчерпан дневной лимит пропуска (100 переводов)"
 - Owner: Finnish toiminimi, VAT-exempt (< EUR 20k). Vercel must move to Pro
   before taking payments (Hobby is non-commercial).
+- Promo/test accounts (free, for testing and advertising): owner creates the
+  user in Supabase (Authentication -> Users -> Add user, Auto Confirm), then runs
+  `select public.grant_free_minutes('email', 200, 'note');` in the SQL Editor.
+  Minutes go to trial_remaining (200 min = 100 translations; re-running resets,
+  not adds). List: `select * from public.promo_accounts;` (owner only).
 - Build order: 1) accounts + DB, 2) trial limit + usage tracking, 3) Stripe.
