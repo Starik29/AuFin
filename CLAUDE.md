@@ -43,6 +43,13 @@
   public; Vercel refuses "Sensitive" for NEXT_PUBLIC_*). Inlined at build time.
 - `ACCESS_CODE` is no longer used (replaced by accounts); can be deleted.
 - `OPENAI_TRANSCRIBE_MODEL` (optional, default `gpt-transcribe`).
+- `STRIPE_SECRET_KEY` (secret; `sk_test_...` while in test mode).
+- `STRIPE_WEBHOOK_SECRET` (secret, `whsec_...`, from the webhook endpoint
+  `https://aufin-psi.vercel.app/api/stripe/webhook`, events
+  `checkout.session.completed` + `checkout.session.async_payment_succeeded`).
+- `SUPABASE_FULFILL_SECRET` (secret): printed once by migration
+  20261221000000_purchases.sql; the DB keeps only its sha256. Rotate with
+  `select private.reset_fulfill_secret();` in the SQL Editor.
 - `/api/status` reports only whether each is set (true/false).
 - Gotcha: team-level "Shared" env vars in Vercel are NOT visible to the project
   until linked to it (or added in the project's own settings). Any env change
@@ -64,3 +71,15 @@
 - Owner: Finnish toiminimi, VAT-exempt (< EUR 20k). Vercel must move to Pro
   before taking payments (Hobby is non-commercial).
 - Build order: 1) accounts + DB, 2) trial limit + usage tracking, 3) Stripe.
+
+## Payments (Stripe Checkout)
+- Prices live in `src/lib/products.ts` (inline `price_data`, no Stripe products
+  to create). What each product grants lives in the DB function
+  `fulfill_purchase` (pack_20/pack_100 -> pack_balance; pass_day/pass_week ->
+  pass_until extended from max(now, current end) by 1/7 days).
+- Flow: /buy -> POST /api/checkout (signed-in user) -> Stripe Checkout ->
+  webhook /api/stripe/webhook verifies the signature, then calls
+  `fulfill_purchase` as anon with SUPABASE_FULFILL_SECRET (no service-role
+  key). `public.purchases` has a unique stripe_session_id, so webhook retries
+  never credit twice.
+- Payment methods are chosen in the Stripe Dashboard (dynamic payment methods).

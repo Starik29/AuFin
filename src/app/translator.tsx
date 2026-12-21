@@ -309,6 +309,9 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
           <button onClick={clearChat} disabled={!messages.length} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
             Очистить
           </button>
+          <Link href="/buy" className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+            Купить
+          </Link>
           <button onClick={onLogout} className="rounded-lg px-2 py-1.5 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Выйти">
             Выйти
           </button>
@@ -324,7 +327,9 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         <div role="alert" className="bg-zinc-100 px-4 py-3 text-center text-sm text-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">
           <p className="font-medium">{blockedMessage(status?.reason ?? null)}</p>
           {status?.reason !== "pass_daily_limit" && (
-            <p className="mt-1 text-zinc-500">Покупка пакетов и пропусков скоро будет доступна.</p>
+            <Link href="/buy" className="mt-2 inline-block rounded-lg bg-zinc-900 px-4 py-1.5 font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
+              Купить переводы
+            </Link>
           )}
         </div>
       )}
