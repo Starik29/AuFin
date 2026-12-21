@@ -18,6 +18,10 @@ Reply with the Russian translation only: no notes, no quotes, no transliteration
 
 type ErrorBody = { error: string };
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Для оценки длительности по размеру: запись идёт с битрейтом ~32 кбит/с. */
+const BYTES_PER_SECOND_ESTIMATE = 6000;
+
 function fail(status: number, error: string) {
   return Response.json({ error } satisfies ErrorBody, { status });
 }
@@ -42,15 +46,6 @@ export async function POST(request: Request) {
     return fail(401, "Войдите в аккаунт.");
   }
 
-  // Есть ли у пользователя доступные переводы.
-  const { data: status, error: statusError } = await supabase.rpc("translation_status");
-  if (statusError) {
-    console.error("translation_status failed", statusError);
-    return fail(500, "Не удалось проверить баланс переводов.");
-  }
-  if (!status?.allowed) {
-    return Response.json({ error: "no_credits", reason: status?.reason ?? "no_credits", status }, { status: 402 });
-  }
   if (!process.env.OPENAI_API_KEY) {
     return fail(500, "Не задан ключ OPENAI_API_KEY в настройках Vercel.");
   }
@@ -73,8 +68,29 @@ export async function POST(request: Request) {
     return fail(413, "Запись слишком большая.");
   }
 
+  // Часть какой записи это: длинная запись приходит несколькими частями с одним id.
+  const rawRecordingId = form.get("recording_id");
+  const recordingId =
+    typeof rawRecordingId === "string" && UUID_RE.test(rawRecordingId) ? rawRecordingId : crypto.randomUUID();
   const rawSeconds = Number(form.get("seconds"));
-  const audioSeconds = Number.isFinite(rawSeconds) && rawSeconds > 0 ? Math.round(rawSeconds) : null;
+  const clientSeconds = Number.isFinite(rawSeconds) && rawSeconds > 0 ? rawSeconds : 0;
+
+  // Хватает ли переводов на эту часть и не превышены ли 30 минут.
+  const { data: precheck, error: precheckError } = await supabase.rpc("recording_precheck", {
+    p_recording_id: recordingId,
+    p_seconds: clientSeconds,
+  });
+  if (precheckError) {
+    console.error("recording_precheck failed", precheckError);
+    return fail(500, "Не удалось проверить баланс переводов.");
+  }
+  if (!precheck?.allowed) {
+    const { data: status } = await supabase.rpc("translation_status");
+    if (precheck?.reason === "too_long") {
+      return Response.json({ error: "too_long", status }, { status: 413 });
+    }
+    return Response.json({ error: "no_credits", reason: status?.reason ?? precheck?.reason, status }, { status: 402 });
+  }
 
   let context: string[] = [];
   const rawContext = form.get("context");
@@ -91,6 +107,7 @@ export async function POST(request: Request) {
 
   // 1. Распознавание финской речи
   let finnish: string;
+  let audioSeconds: number;
   try {
     const openai = new OpenAI();
     const file = await toFile(audio, `audio.${extensionFor(audio.type)}`, {
@@ -102,6 +119,12 @@ export async function POST(request: Request) {
       ...(TRANSCRIBE_MODEL === "gpt-transcribe" ? { languages: ["fi"] } : { language: "fi" }),
     });
     finnish = transcription.text.trim();
+    // Длительность берём у OpenAI; если её нет, оцениваем по размеру файла
+    // (не меньше, чем сообщил телефон).
+    audioSeconds =
+      transcription.usage?.type === "duration"
+        ? transcription.usage.seconds
+        : Math.max(clientSeconds, audio.size / BYTES_PER_SECOND_ESTIMATE);
   } catch (error) {
     console.error("Transcription failed", error);
     if (error instanceof OpenAI.AuthenticationError) {
@@ -113,8 +136,19 @@ export async function POST(request: Request) {
     return fail(502, "Не удалось распознать речь.");
   }
 
+  // Время записи учитывается, даже если в этой части была тишина.
+  async function charge() {
+    const { error } = await supabase.rpc("consume_recording_chunk", {
+      p_recording_id: recordingId,
+      p_seconds: audioSeconds,
+    });
+    if (error) console.error("consume_recording_chunk failed", error);
+    const { data } = await supabase.rpc("translation_status");
+    return data;
+  }
+
   if (!finnish) {
-    return Response.json({ finnish: "", russian: "" });
+    return Response.json({ finnish: "", russian: "", status: await charge() });
   }
 
   // 2. Перевод на русский
@@ -153,12 +187,7 @@ export async function POST(request: Request) {
     return Response.json({ finnish, russian: "", error: "Не удалось перевести текст." });
   }
 
-  // Перевод получен: списываем его и возвращаем новый баланс.
-  if (russian) {
-    const { error: consumeError } = await supabase.rpc("consume_translation", { p_audio_seconds: audioSeconds });
-    if (consumeError) console.error("consume_translation failed", consumeError);
-  }
-  const { data: newStatus } = await supabase.rpc("translation_status");
-
+  // Перевод получен: учитываем время этой части и возвращаем новый баланс.
+  const newStatus = russian ? await charge() : (await supabase.rpc("translation_status")).data;
   return Response.json({ finnish, russian, status: newStatus });
 }

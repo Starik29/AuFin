@@ -27,12 +27,17 @@
   /reset-password; email links land on /auth/confirm (token_hash or PKCE code).
 - Supabase project: West EU (Ireland). Schema lives in supabase/migrations;
   the owner runs new migrations by hand in the SQL Editor.
-- /api/translate: requires a signed-in user, checks translation_status before
-  work (402 when out of credits) and calls consume_translation only after a
-  successful translation. No service-role key is used.
+- /api/translate: requires a signed-in user. Each call is one part of a
+  recording (recording_id). It calls recording_precheck before work (402 when
+  out of credits, 413 when over 30 min) and consume_recording_chunk after a
+  successful part (silence is billed too). No service-role key is used.
 - Database: Supabase Postgres, EU region, RLS on every table. No translation
   history stored (chat stays in the browser session only).
-- Recording limit: 2 minutes (may grow later: chunking or direct upload to storage).
+- Long recordings: up to 30 minutes. The browser cuts the recording into parts
+  at pauses (40-90 s each, src/lib/config.ts) and sends them in order; each
+  part's text is appended live to the same chat message.
+- Billing: 1 translation = every started 2 minutes of one recording
+  (table recordings; units = ceil(total_seconds / 120)).
 - Speech-to-text: OpenAI (check current transcribe model, older ones are being retired).
 - Translation: Anthropic Claude.
 - API keys live only in Vercel environment variables, never in code or chat.

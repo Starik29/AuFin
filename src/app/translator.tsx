@@ -17,8 +17,13 @@ function useOnline(): boolean {
 }
 import Link from "next/link";
 import type { User } from "@supabase/supabase-js";
-import { MAX_RECORDING_SECONDS } from "@/lib/config";
-import { balanceLabel, blockedMessage, type TranslationStatus } from "@/lib/status";
+import {
+  MAX_AUDIO_BYTES,
+  MAX_RECORDING_SECONDS,
+  SEGMENT_MAX_SECONDS,
+  SEGMENT_MIN_SECONDS,
+} from "@/lib/config";
+import { balanceLabel, blockedMessage, minutesLeft, type TranslationStatus } from "@/lib/status";
 import { getSupabase } from "@/lib/supabase/client";
 import { supabaseConfigured } from "@/lib/supabase/env";
 
@@ -28,6 +33,8 @@ type Message = {
   finnish: string;
   russian: string;
   error?: string;
+  /** Части записи ещё обрабатываются. */
+  pending?: boolean;
 };
 
 type Phase = "idle" | "recording" | "processing";
@@ -42,7 +49,7 @@ function pickMimeType(): string | undefined {
 
 function formatSeconds(total: number): string {
   const m = Math.floor(total / 60);
-  const s = total % 60;
+  const s = Math.floor(total % 60);
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
@@ -113,6 +120,16 @@ function Welcome() {
   );
 }
 
+/** Тишина: средняя громкость ниже порога столько миллисекунд подряд. */
+const SILENCE_RMS = 0.015;
+const SILENCE_MS = 450;
+const MONITOR_MS = 100;
+
+type PartResult =
+  | { kind: "ok"; finnish: string; russian: string; error?: string; status?: TranslationStatus }
+  | { kind: "stop"; message: string; status?: TranslationStatus }
+  | { kind: "error"; message: string };
+
 function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
   const online = useOnline();
   const [messages, setMessages] = useState<Message[]>([]);
@@ -120,13 +137,28 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
   const [seconds, setSeconds] = useState(0);
   const [notice, setNotice] = useState("");
   const [status, setStatus] = useState<TranslationStatus | null>(null);
-  const startedAtRef = useRef(0);
 
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const messagesRef = useRef<Message[]>([]);
+
+  // Состояние текущей записи (не вызывает перерисовку).
+  const rec = useRef({
+    stream: null as MediaStream | null,
+    audioCtx: null as AudioContext | null,
+    analyser: null as AnalyserNode | null,
+    recorder: null as MediaRecorder | null,
+    mimeType: undefined as string | undefined,
+    monitor: null as ReturnType<typeof setInterval> | null,
+    recordingId: "",
+    messageId: "",
+    startedAt: 0,
+    segmentStartedAt: 0,
+    silenceMs: 0,
+    stopping: false,
+    aborted: false,
+    inFlight: 0,
+    queue: Promise.resolve() as Promise<void>,
+  });
 
   // Чат живёт только в этой вкладке (sessionStorage): переживает обновление страницы,
   // но исчезает при закрытии.
@@ -134,8 +166,9 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     const saved = sessionStorage.getItem(CHAT_KEY);
     if (saved) {
       try {
+        const restored = (JSON.parse(saved) as Message[]).map((m) => ({ ...m, pending: false }));
         // eslint-disable-next-line react-hooks/set-state-in-effect -- restore chat once on mount
-        setMessages(JSON.parse(saved) as Message[]);
+        setMessages(restored);
       } catch {
         sessionStorage.removeItem(CHAT_KEY);
       }
@@ -159,32 +192,33 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
 
   const blocked = status !== null && !status.allowed;
 
-  const flash = useCallback((text: string) => {
+  const flash = useCallback((text: string, ms = 3000) => {
     setNotice(text);
-    setTimeout(() => setNotice(""), 2500);
+    setTimeout(() => setNotice(""), ms);
   }, []);
 
-  const stopTimer = () => {
-    if (timerRef.current) clearInterval(timerRef.current);
-    timerRef.current = null;
-  };
+  const updateMessage = useCallback((id: string, change: (m: Message) => Message) => {
+    setMessages((prev) => prev.map((m) => (m.id === id ? change(m) : m)));
+  }, []);
 
-  const send = useCallback(
-    async (blob: Blob) => {
-      setPhase("processing");
+  /** Отправить одну часть записи на распознавание и перевод. */
+  const sendPart = useCallback(
+    async (blob: Blob, partSeconds: number): Promise<PartResult> => {
+      const r = rec.current;
+      const current = messagesRef.current.find((m) => m.id === r.messageId);
+      const earlier = messagesRef.current.filter((m) => m.id !== r.messageId).slice(-3).map((m) => m.finnish);
+      const context = [...earlier, (current?.finnish ?? "").slice(-1500)].filter(Boolean);
+
       const form = new FormData();
       form.append("audio", blob);
-      form.append("context", JSON.stringify(messagesRef.current.slice(-5).map((m) => m.finnish)));
-      form.append("seconds", String((Date.now() - startedAtRef.current) / 1000));
-      const time = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+      form.append("recording_id", r.recordingId);
+      form.append("seconds", String(partSeconds));
+      form.append("context", JSON.stringify(context));
       try {
-        const res = await fetch("/api/translate", {
-          method: "POST",
-          body: form,
-        });
+        const res = await fetch("/api/translate", { method: "POST", body: form });
         if (res.status === 401) {
           onLogout();
-          return;
+          return { kind: "stop", message: "Войдите в аккаунт." };
         }
         const data = (await res.json()) as {
           finnish?: string;
@@ -192,47 +226,176 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
           error?: string;
           status?: TranslationStatus;
         };
-        if (data.status) setStatus(data.status);
         if (res.status === 402) {
-          flash(blockedMessage(data.status?.reason ?? null));
-          return;
+          return { kind: "stop", message: blockedMessage(data.status?.reason ?? null), status: data.status };
         }
-        if (!res.ok) {
-          flash(data.error || "Ошибка сервера.");
-          return;
+        if (res.status === 413 && data.error === "too_long") {
+          return { kind: "stop", message: "Достигнут максимум записи: 30 минут.", status: data.status };
         }
-        if (!data.finnish) {
-          flash("Речь не распознана. Попробуйте ещё раз.");
-          return;
-        }
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: crypto.randomUUID(),
-            time,
-            finnish: data.finnish ?? "",
-            russian: data.russian ?? "",
-            error: data.error,
-          },
-        ]);
+        if (!res.ok) return { kind: "error", message: data.error || "Ошибка сервера." };
+        return { kind: "ok", finnish: data.finnish ?? "", russian: data.russian ?? "", error: data.error, status: data.status };
       } catch {
-        flash("Нет связи с сервером.");
-      } finally {
-        setPhase("idle");
+        return { kind: "error", message: "Нет связи с сервером." };
       }
     },
-    [flash, onLogout],
+    [onLogout],
   );
 
-  const stop = useCallback(() => {
-    stopTimer();
-    const recorder = recorderRef.current;
-    if (recorder && recorder.state !== "inactive") recorder.stop();
+  const finishIfIdle = useCallback(() => {
+    const r = rec.current;
+    if (r.stopping && r.inFlight === 0 && !r.recorder) {
+      updateMessage(r.messageId, (m) => ({ ...m, pending: false }));
+      setMessages((prev) => prev.filter((m) => m.id !== r.messageId || m.finnish || m.error));
+      setPhase("idle");
+    }
+  }, [updateMessage]);
+
+  const releaseAudio = useCallback(() => {
+    const r = rec.current;
+    if (r.monitor) clearInterval(r.monitor);
+    r.monitor = null;
+    r.stream?.getTracks().forEach((t) => t.stop());
+    r.stream = null;
+    void r.audioCtx?.close().catch(() => {});
+    r.audioCtx = null;
+    r.analyser = null;
   }, []);
+
+  /** Поставить часть в очередь: части обрабатываются строго по порядку. */
+  const enqueue = useCallback(
+    (blob: Blob, partSeconds: number) => {
+      const r = rec.current;
+      if (blob.size < 1000 || partSeconds < 0.5 || r.aborted) return;
+      if (blob.size > MAX_AUDIO_BYTES) {
+        flash("Часть записи слишком большая, пропущена.");
+        return;
+      }
+      r.inFlight += 1;
+      const messageId = r.messageId;
+      r.queue = r.queue.then(async () => {
+        if (rec.current.aborted) return;
+        const result = await sendPart(blob, partSeconds);
+        if (result.kind !== "error" && result.status) setStatus(result.status);
+        if (result.kind === "ok") {
+          if (result.finnish) {
+            updateMessage(messageId, (m) => ({
+              ...m,
+              finnish: [m.finnish, result.finnish].filter(Boolean).join(" "),
+              russian: [m.russian, result.russian].filter(Boolean).join(" "),
+              error: result.russian ? m.error : result.error || "Часть не переведена.",
+            }));
+          }
+        } else if (result.kind === "stop") {
+          // Переводы закончились или достигнут предел: останавливаем запись, переведённое остаётся.
+          rec.current.aborted = true;
+          flash(result.message, 6000);
+          stopRecording();
+        } else {
+          updateMessage(messageId, (m) => ({ ...m, error: result.message }));
+          flash(result.message);
+        }
+      }).finally(() => {
+        rec.current.inFlight -= 1;
+        finishIfIdle();
+      });
+    },
+    // stopRecording объявлена ниже и стабильна (useCallback без зависимостей от состояния)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [flash, sendPart, updateMessage, finishIfIdle],
+  );
+
+  /** Начать новую часть на том же микрофоне. */
+  const startSegment = useCallback(() => {
+    const r = rec.current;
+    if (!r.stream) return;
+    const recorder = new MediaRecorder(r.stream, {
+      ...(r.mimeType ? { mimeType: r.mimeType } : {}),
+      audioBitsPerSecond: 32000,
+    });
+    const chunks: Blob[] = [];
+    const segmentStart = Date.now();
+    recorder.ondataavailable = (e) => {
+      if (e.data.size > 0) chunks.push(e.data);
+    };
+    recorder.onstop = () => {
+      const blob = new Blob(chunks, { type: recorder.mimeType || r.mimeType || "audio/mp4" });
+      enqueue(blob, (Date.now() - segmentStart) / 1000);
+      if (rec.current.recorder === recorder) rec.current.recorder = null;
+      finishIfIdle();
+    };
+    recorder.start();
+    r.recorder = recorder;
+    r.segmentStartedAt = segmentStart;
+    r.silenceMs = 0;
+  }, [enqueue, finishIfIdle]);
+
+  /** Закончить текущую часть и сразу начать следующую. */
+  const cutSegment = useCallback(() => {
+    const r = rec.current;
+    const old = r.recorder;
+    try {
+      startSegment();
+    } catch {
+      // Браузер не даёт вести две записи сразу: новую начинаем сразу после остановки старой.
+      r.segmentStartedAt = Date.now();
+      old?.addEventListener(
+        "stop",
+        () => {
+          if (!rec.current.stopping) startSegment();
+        },
+        { once: true },
+      );
+    }
+    if (old && old.state !== "inactive") old.stop();
+  }, [startSegment]);
+
+  function stopRecording() {
+    const r = rec.current;
+    if (r.stopping) return;
+    r.stopping = true;
+    if (r.monitor) clearInterval(r.monitor);
+    r.monitor = null;
+    const recorder = r.recorder;
+    setPhase("processing");
+    if (recorder && recorder.state !== "inactive") {
+      recorder.addEventListener("stop", releaseAudio, { once: true });
+      recorder.stop();
+    } else {
+      releaseAudio();
+      r.recorder = null;
+      finishIfIdle();
+    }
+  }
+
+  /** Раз в 100 мс: таймер, поиск паузы для нарезки, предел 30 минут. */
+  const monitorTick = useCallback(() => {
+    const r = rec.current;
+    const now = Date.now();
+    const total = (now - r.startedAt) / 1000;
+    setSeconds(total);
+    if (total >= MAX_RECORDING_SECONDS) {
+      flash("Достигнут максимум записи: 30 минут.", 5000);
+      stopRecording();
+      return;
+    }
+    if (r.analyser) {
+      const data = new Float32Array(r.analyser.fftSize);
+      r.analyser.getFloatTimeDomainData(data);
+      let sum = 0;
+      for (const v of data) sum += v * v;
+      const rms = Math.sqrt(sum / data.length);
+      r.silenceMs = rms < SILENCE_RMS ? r.silenceMs + MONITOR_MS : 0;
+    }
+    const segment = (now - r.segmentStartedAt) / 1000;
+    if ((segment >= SEGMENT_MIN_SECONDS && r.silenceMs >= SILENCE_MS) || segment >= SEGMENT_MAX_SECONDS) {
+      cutSegment();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cutSegment, flash]);
 
   async function start() {
     if (blocked) {
-      flash(blockedMessage(status?.reason ?? null));
+      flash(blockedMessage(status?.reason ?? null), 5000);
       return;
     }
     if (!navigator.onLine) {
@@ -250,39 +413,54 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       flash("Нет доступа к микрофону. Разрешите его в настройках браузера.");
       return;
     }
-    const mimeType = pickMimeType();
-    const recorder = new MediaRecorder(stream, {
-      ...(mimeType ? { mimeType } : {}),
-      audioBitsPerSecond: 32000,
-    });
-    chunksRef.current = [];
-    recorder.ondataavailable = (e) => {
-      if (e.data.size > 0) chunksRef.current.push(e.data);
+
+    // Анализ громкости для поиска пауз. Если браузер не даст — режем просто по времени.
+    let audioCtx: AudioContext | null = null;
+    let analyser: AnalyserNode | null = null;
+    try {
+      audioCtx = new AudioContext();
+      void audioCtx.resume();
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 2048;
+      audioCtx.createMediaStreamSource(stream).connect(analyser);
+    } catch {
+      audioCtx = null;
+      analyser = null;
+    }
+
+    const id = crypto.randomUUID();
+    const time = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+    setMessages((prev) => [...prev, { id, time, finnish: "", russian: "", pending: true }]);
+
+    rec.current = {
+      ...rec.current,
+      stream,
+      audioCtx,
+      analyser,
+      recorder: null,
+      mimeType: pickMimeType(),
+      recordingId: crypto.randomUUID(),
+      messageId: id,
+      startedAt: Date.now(),
+      stopping: false,
+      aborted: false,
+      inFlight: 0,
+      queue: Promise.resolve(),
     };
-    recorder.onstop = () => {
-      stream.getTracks().forEach((t) => t.stop());
-      const blob = new Blob(chunksRef.current, { type: recorder.mimeType || mimeType || "audio/mp4" });
-      if (blob.size < 1000) {
-        setPhase("idle");
-        flash("Запись слишком короткая.");
-        return;
-      }
-      void send(blob);
-    };
-    recorderRef.current = recorder;
-    recorder.start(1000);
-    startedAtRef.current = Date.now();
+    startSegment();
     setSeconds(0);
     setPhase("recording");
-    timerRef.current = setInterval(() => {
-      setSeconds((s) => {
-        if (s + 1 >= MAX_RECORDING_SECONDS) stop();
-        return s + 1;
-      });
-    }, 1000);
+    rec.current.monitor = setInterval(monitorTick, MONITOR_MS);
   }
 
-  useEffect(() => () => stopTimer(), []);
+  useEffect(
+    () => () => {
+      const r = rec.current;
+      if (r.monitor) clearInterval(r.monitor);
+      r.stream?.getTracks().forEach((t) => t.stop());
+    },
+    [],
+  );
 
   async function copyAll() {
     if (!messages.length) return;
@@ -298,6 +476,9 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     setMessages([]);
   }
 
+  const left = minutesLeft(status);
+  const busy = phase !== "idle";
+
   return (
     <div className="mx-auto flex h-dvh w-full max-w-2xl flex-col">
       <header className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
@@ -306,10 +487,10 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
           <button onClick={copyAll} disabled={!messages.length} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
             Копировать всё
           </button>
-          <button onClick={clearChat} disabled={!messages.length} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
+          <button onClick={clearChat} disabled={!messages.length || busy} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
             Очистить
           </button>
-          <button onClick={onLogout} className="rounded-lg px-2 py-1.5 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800" title="Выйти">
+          <button onClick={onLogout} disabled={busy} className="rounded-lg px-2 py-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800" title="Выйти">
             Выйти
           </button>
         </div>
@@ -317,10 +498,13 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
 
       <div className="flex items-center justify-between gap-2 border-b border-zinc-200 px-4 py-1.5 text-xs text-zinc-500 dark:border-zinc-800">
         <span className="truncate" title={email}>{email}</span>
-        <span className="whitespace-nowrap">{balanceLabel(status)}</span>
+        <span className="whitespace-nowrap">
+          {balanceLabel(status)}
+          {left !== null && left > 0 && <span className="ml-1">(≈{left} мин)</span>}
+        </span>
       </div>
 
-      {blocked && (
+      {blocked && phase === "idle" && (
         <div role="alert" className="bg-zinc-100 px-4 py-3 text-center text-sm text-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">
           <p className="font-medium">{blockedMessage(status?.reason ?? null)}</p>
           {status?.reason !== "pass_daily_limit" && (
@@ -340,23 +524,33 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
           <p className="mt-16 text-center text-zinc-500">
             Нажмите на микрофон и говорите по-фински.
             <br />
-            Нажмите ещё раз, чтобы получить перевод.
+            Перевод появляется по ходу записи.
+            <br />
+            <span className="text-sm">До 30 минут; 1 перевод = каждые 2 минуты записи.</span>
           </p>
         )}
         {messages.map((m) => (
           <article key={m.id} className="rounded-2xl bg-zinc-100 p-4 dark:bg-zinc-900">
             <div className="mb-2 flex items-center justify-between text-xs text-zinc-500">
               <span>{m.time}</span>
-              <button onClick={() => copyOne(m)} className="rounded px-2 py-0.5 hover:bg-zinc-200 dark:hover:bg-zinc-800">
-                Копировать
-              </button>
+              {!m.pending && (
+                <button onClick={() => copyOne(m)} className="rounded px-2 py-0.5 hover:bg-zinc-200 dark:hover:bg-zinc-800">
+                  Копировать
+                </button>
+              )}
             </div>
-            <p className="text-zinc-600 dark:text-zinc-400"><span className="mr-1 text-xs font-semibold">FI</span>{m.finnish}</p>
-            {m.russian ? (
-              <p className="mt-2 text-lg text-zinc-900 dark:text-zinc-100"><span className="mr-1 text-xs font-semibold text-zinc-500">RU</span>{m.russian}</p>
-            ) : (
-              <p className="mt-2 text-sm text-red-600">{m.error || "Перевод не получен."}</p>
+            {m.finnish && (
+              <p className="text-zinc-600 dark:text-zinc-400"><span className="mr-1 text-xs font-semibold">FI</span>{m.finnish}</p>
             )}
+            {m.russian && (
+              <p className="mt-2 text-lg text-zinc-900 dark:text-zinc-100"><span className="mr-1 text-xs font-semibold text-zinc-500">RU</span>{m.russian}</p>
+            )}
+            {m.pending && (
+              <p className="mt-2 animate-pulse text-sm text-zinc-500">
+                {m.finnish ? "Перевожу дальше…" : "Слушаю… первая часть перевода появится после паузы в речи."}
+              </p>
+            )}
+            {!m.pending && m.error && <p className="mt-2 text-sm text-red-600">{m.error}</p>}
           </article>
         ))}
         <div ref={bottomRef} />
@@ -368,13 +562,13 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
             (phase === "recording"
               ? `Запись ${formatSeconds(seconds)} / ${formatSeconds(MAX_RECORDING_SECONDS)}`
               : phase === "processing"
-                ? "Распознаю и перевожу…"
+                ? "Перевожу последнюю часть…"
                 : "")}
         </div>
         <button
-          onClick={phase === "recording" ? stop : start}
+          onClick={phase === "recording" ? stopRecording : start}
           disabled={phase === "processing" || ((!online || blocked) && phase !== "recording")}
-          aria-label={phase === "recording" ? "Остановить запись и перевести" : "Начать запись"}
+          aria-label={phase === "recording" ? "Остановить запись" : "Начать запись"}
           className={`flex h-20 w-20 items-center justify-center rounded-full text-white shadow-lg transition active:scale-95 disabled:opacity-50 ${
             phase === "recording" ? "animate-pulse bg-red-600" : "bg-zinc-900 dark:bg-zinc-100 dark:text-zinc-900"
           }`}

@@ -44,3 +44,14 @@ export function balanceLabel(s: TranslationStatus | null): string {
   if ((s.pack_balance ?? 0) > 0) parts.push(`В пакете: ${s.pack_balance}`);
   return parts.join(" · ") || "Переводов нет";
 }
+
+/** Примерно сколько минут записи осталось (1 перевод = 2 минуты). null — без лимита. */
+export function minutesLeft(s: TranslationStatus | null): number | null {
+  if (!s) return 0;
+  if (s.is_admin) return null;
+  let units = (s.trial_remaining ?? 0) + (s.pack_balance ?? 0);
+  if (s.pass_until && new Date(s.pass_until) > new Date()) {
+    units += Math.max(0, (s.pass_daily_cap ?? 100) - (s.pass_used_today ?? 0));
+  }
+  return units * 2;
+}
