@@ -8,5 +8,8 @@ export async function GET() {
     openaiKey: Boolean(process.env.OPENAI_API_KEY),
     supabaseUrl: Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL),
     supabaseKey: Boolean(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY),
+    stripeKey: Boolean(process.env.STRIPE_SECRET_KEY),
+    stripeWebhookSecret: Boolean(process.env.STRIPE_WEBHOOK_SECRET),
+    supabaseFulfillSecret: Boolean(process.env.SUPABASE_FULFILL_SECRET),
   });
 }
