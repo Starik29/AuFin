@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { getSupabase } from "@/lib/supabase/client";
+import { Turnstile, TURNSTILE_SITE_KEY } from "./turnstile";
 
 const input =
   "rounded-xl border border-zinc-300 bg-white px-4 py-3 text-lg text-zinc-900 outline-none focus:border-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-zinc-300";
@@ -31,6 +32,8 @@ function errorText(code: string | undefined, fallback: string): string {
       return "Новый пароль совпадает со старым.";
     case "email_address_invalid":
       return "Неверный адрес почты.";
+    case "captcha_failed":
+      return "Проверка «я не робот» не пройдена. Попробуйте ещё раз.";
     default:
       return fallback;
   }
@@ -65,13 +68,21 @@ export function LoginForm({ linkError }: { linkError: boolean }) {
   const [password, setPassword] = useState("");
   const [error, setError] = useState(linkError ? "Ссылка устарела или уже использована. Войдите или запросите новую." : "");
   const [busy, setBusy] = useState(false);
+  const [captcha, setCaptcha] = useState("");
+  const [captchaReset, setCaptchaReset] = useState(0);
+  const needCaptcha = Boolean(TURNSTILE_SITE_KEY) && !captcha;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError("");
-    const { error } = await getSupabase().auth.signInWithPassword({ email: email.trim(), password });
+    const { error } = await getSupabase().auth.signInWithPassword({
+      email: email.trim(),
+      password,
+      options: { captchaToken: captcha || undefined },
+    });
     setBusy(false);
+    setCaptchaReset((n) => n + 1);
     if (error) {
       setError(errorText(error.code, "Не удалось войти. Попробуйте ещё раз."));
       return;
@@ -85,8 +96,9 @@ export function LoginForm({ linkError }: { linkError: boolean }) {
       <form onSubmit={submit} className="flex flex-col gap-4">
         <input className={input} type="email" autoComplete="email" required placeholder="Почта" aria-label="Почта" value={email} onChange={(e) => setEmail(e.target.value)} />
         <input className={input} type="password" autoComplete="current-password" required placeholder="Пароль" aria-label="Пароль" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <Turnstile onToken={setCaptcha} resetKey={captchaReset} />
         <Message kind="error" text={error} />
-        <button className={button} disabled={busy}>{busy ? "Вхожу…" : "Войти"}</button>
+        <button className={button} disabled={busy || needCaptcha}>{busy ? "Вхожу…" : "Войти"}</button>
       </form>
       <p className="text-center text-sm"><Link className={link} href="/forgot-password">Забыли пароль?</Link></p>
       <p className="text-center text-sm text-zinc-500">Нет аккаунта? <Link className={link} href="/signup">Зарегистрироваться</Link></p>
@@ -101,6 +113,9 @@ export function SignupForm() {
   const [error, setError] = useState("");
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [captcha, setCaptcha] = useState("");
+  const [captchaReset, setCaptchaReset] = useState(0);
+  const needCaptcha = Boolean(TURNSTILE_SITE_KEY) && !captcha;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -117,9 +132,13 @@ export function SignupForm() {
     const { error } = await getSupabase().auth.signUp({
       email: email.trim(),
       password,
-      options: { emailRedirectTo: `${window.location.origin}/auth/confirm?next=/` },
+      options: {
+        emailRedirectTo: `${window.location.origin}/auth/confirm?next=/`,
+        captchaToken: captcha || undefined,
+      },
     });
     setBusy(false);
+    setCaptchaReset((n) => n + 1);
     if (error) {
       setError(errorText(error.code, "Не удалось зарегистрироваться. Попробуйте ещё раз."));
       return;
@@ -146,10 +165,11 @@ export function SignupForm() {
         <input className={input} type="email" autoComplete="email" required placeholder="Почта" aria-label="Почта" value={email} onChange={(e) => setEmail(e.target.value)} />
         <input className={input} type="password" autoComplete="new-password" required placeholder={`Пароль (от ${MIN_PASSWORD} символов)`} aria-label="Пароль" value={password} onChange={(e) => setPassword(e.target.value)} />
         <input className={input} type="password" autoComplete="new-password" required placeholder="Повторите пароль" aria-label="Повторите пароль" value={password2} onChange={(e) => setPassword2(e.target.value)} />
+        <Turnstile onToken={setCaptcha} resetKey={captchaReset} />
         <Message kind="error" text={error} />
-        <button className={button} disabled={busy}>{busy ? "Регистрирую…" : "Зарегистрироваться"}</button>
+        <button className={button} disabled={busy || needCaptcha}>{busy ? "Регистрирую…" : "Зарегистрироваться"}</button>
       </form>
-      <p className="text-center text-sm text-zinc-500">5 переводов бесплатно после подтверждения почты.</p>
+      <p className="text-center text-sm text-zinc-500">5 переводов бесплатно после подтверждения почты (один раз на почтовый ящик).</p>
       <p className="text-center text-sm text-zinc-500">Уже есть аккаунт? <Link className={link} href="/login">Войти</Link></p>
     </Shell>
   );
@@ -160,6 +180,9 @@ export function ForgotPasswordForm() {
   const [error, setError] = useState("");
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [captcha, setCaptcha] = useState("");
+  const [captchaReset, setCaptchaReset] = useState(0);
+  const needCaptcha = Boolean(TURNSTILE_SITE_KEY) && !captcha;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -167,8 +190,10 @@ export function ForgotPasswordForm() {
     setError("");
     const { error } = await getSupabase().auth.resetPasswordForEmail(email.trim(), {
       redirectTo: `${window.location.origin}/auth/confirm?next=/reset-password`,
+      captchaToken: captcha || undefined,
     });
     setBusy(false);
+    setCaptchaReset((n) => n + 1);
     if (error) {
       setError(errorText(error.code, "Не удалось отправить письмо. Попробуйте ещё раз."));
       return;
@@ -185,8 +210,9 @@ export function ForgotPasswordForm() {
       ) : (
         <form onSubmit={submit} className="flex flex-col gap-4">
           <input className={input} type="email" autoComplete="email" required placeholder="Почта" aria-label="Почта" value={email} onChange={(e) => setEmail(e.target.value)} />
+          <Turnstile onToken={setCaptcha} resetKey={captchaReset} />
           <Message kind="error" text={error} />
-          <button className={button} disabled={busy}>{busy ? "Отправляю…" : "Прислать ссылку"}</button>
+          <button className={button} disabled={busy || needCaptcha}>{busy ? "Отправляю…" : "Прислать ссылку"}</button>
         </form>
       )}
       <p className="text-center text-sm"><Link className={link} href="/login">Ко входу</Link></p>

@@ -42,15 +42,6 @@ export async function POST(request: Request) {
     return fail(401, "Войдите в аккаунт.");
   }
 
-  // Есть ли у пользователя доступные переводы.
-  const { data: status, error: statusError } = await supabase.rpc("translation_status");
-  if (statusError) {
-    console.error("translation_status failed", statusError);
-    return fail(500, "Не удалось проверить баланс переводов.");
-  }
-  if (!status?.allowed) {
-    return Response.json({ error: "no_credits", reason: status?.reason ?? "no_credits", status }, { status: 402 });
-  }
   if (!process.env.OPENAI_API_KEY) {
     return fail(500, "Не задан ключ OPENAI_API_KEY в настройках Vercel.");
   }
@@ -89,6 +80,42 @@ export async function POST(request: Request) {
     }
   }
 
+  // Есть ли переводы, не идёт ли уже другой перевод и не слишком ли часто.
+  // При успехе занимает "слот" пользователя до конца запроса.
+  const { data: status, error: statusError } = await supabase.rpc("begin_translation");
+  if (statusError) {
+    console.error("begin_translation failed", statusError);
+    return fail(500, "Не удалось проверить баланс переводов.");
+  }
+  if (!status?.allowed) {
+    const reason: string = status?.reason ?? "no_credits";
+    if (reason === "busy") {
+      return fail(429, "Предыдущий перевод ещё не закончен. Подождите немного.");
+    }
+    if (reason === "rate_limited") {
+      const seconds: number = status?.retry_after ?? 60;
+      const wait = seconds < 3600 ? `${Math.ceil(seconds / 60)} мин.` : `${Math.ceil(seconds / 3600)} ч.`;
+      const response = fail(429, `Слишком много запросов. Попробуйте через ${wait}`);
+      response.headers.set("Retry-After", String(status?.retry_after ?? 60));
+      return response;
+    }
+    return Response.json({ error: "no_credits", reason, status }, { status: 402 });
+  }
+
+  try {
+    return await translate(supabase, audio, audioSeconds, context);
+  } finally {
+    const { error } = await supabase.rpc("end_translation");
+    if (error) console.error("end_translation failed", error);
+  }
+}
+
+async function translate(
+  supabase: Awaited<ReturnType<typeof createSupabaseServer>>,
+  audio: Blob,
+  audioSeconds: number | null,
+  context: string[],
+): Promise<Response> {
   // 1. Распознавание финской речи
   let finnish: string;
   try {

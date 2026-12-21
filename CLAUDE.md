@@ -27,7 +27,7 @@
   /reset-password; email links land on /auth/confirm (token_hash or PKCE code).
 - Supabase project: West EU (Ireland). Schema lives in supabase/migrations;
   the owner runs new migrations by hand in the SQL Editor.
-- /api/translate: requires a signed-in user, checks translation_status before
+- /api/translate: requires a signed-in user, checks begin_translation before
   work (402 when out of credits) and calls consume_translation only after a
   successful translation. No service-role key is used.
 - Database: Supabase Postgres, EU region, RLS on every table. No translation
@@ -41,6 +41,12 @@
 - `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` (required, secret).
 - `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (required,
   public; Vercel refuses "Sensitive" for NEXT_PUBLIC_*). Inlined at build time.
+- `NEXT_PUBLIC_TURNSTILE_SITE_KEY` (optional, public): Cloudflare Turnstile
+  site key. When set, sign-up, sign-in and forgot-password show the bot check
+  and send `captchaToken`. The secret key goes only into Supabase
+  (Authentication -> Attack Protection -> CAPTCHA, provider Turnstile). Set the
+  Vercel variable and redeploy BEFORE enabling CAPTCHA in Supabase, or the
+  forms stop working.
 - `ACCESS_CODE` is no longer used (replaced by accounts); can be deleted.
 - `OPENAI_TRANSCRIBE_MODEL` (optional, default `gpt-transcribe`).
 - `/api/status` reports only whether each is set (true/false).
@@ -64,3 +70,16 @@
 - Owner: Finnish toiminimi, VAT-exempt (< EUR 20k). Vercel must move to Pro
   before taking payments (Hobby is non-commercial).
 - Build order: 1) accounts + DB, 2) trial limit + usage tracking, 3) Stripe.
+
+## Abuse limits (migration 20261221000000_abuse_limits.sql)
+- Free trial is granted once per normalized mailbox (lowercase, no "+tag",
+  Gmail dots ignored, googlemail = gmail), on email confirmation, and never to
+  domains in public.blocked_email_domains (disposable mail). Only a SHA-256 of
+  the normalized address is kept (public.trial_claims), and it survives account
+  deletion. New profiles start with trial_remaining = 0 until confirmation.
+- /api/translate calls begin_translation() before transcription and
+  end_translation() in `finally`: one translation in flight per user
+  (profiles.busy_until, 2 min safety timeout), max 5 attempts per minute, and
+  max 20 attempts per 24 h for users with no active pass or pack. Returns 429
+  (busy / rate_limited with retry_after). Admins skip these limits.
+- Sign-up rate per IP is Supabase's built-in limit (Authentication -> Rate Limits).
