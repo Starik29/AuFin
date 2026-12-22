@@ -169,6 +169,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     gotText: false,
     gotError: false,
     queue: Promise.resolve() as Promise<void>,
+    wakeLock: null as WakeLockSentinel | null,
   });
 
   // Чат живёт только в этой вкладке (sessionStorage): переживает обновление страницы,
@@ -274,6 +275,8 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     void r.audioCtx?.close().catch(() => {});
     r.audioCtx = null;
     r.analyser = null;
+    void r.wakeLock?.release().catch(() => {});
+    r.wakeLock = null;
   }, []);
 
   /** Поставить часть в очередь: части обрабатываются строго по порядку. */
@@ -490,7 +493,58 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     setSeconds(0);
     setPhase("recording");
     rec.current.monitor = setInterval(monitorTick, MONITOR_MS);
+    void keepScreenOn();
+    // Микрофон отключился (звонок, другое приложение): сохраняем и переводим записанное.
+    stream.getAudioTracks().forEach((t) =>
+      t.addEventListener("ended", () => {
+        if (rec.current.stream === stream && !rec.current.stopping) {
+          flash("Микрофон отключился. Записанное переводится.", 5000);
+          stopRecording();
+        }
+      }),
+    );
   }
+
+  /** Не давать экрану гаснуть, пока идёт запись (если браузер это умеет). */
+  async function keepScreenOn() {
+    const r = rec.current;
+    if (!("wakeLock" in navigator) || r.wakeLock || !r.stream || r.stopping) return;
+    try {
+      const lock = await navigator.wakeLock.request("screen");
+      if (rec.current.stream && !rec.current.stopping) {
+        rec.current.wakeLock = lock;
+        lock.addEventListener("release", () => {
+          if (rec.current.wakeLock === lock) rec.current.wakeLock = null;
+        });
+      } else {
+        void lock.release();
+      }
+    } catch {
+      // Браузер отказал (например, режим энергосбережения): запись идёт как обычно.
+    }
+  }
+
+  // Свернули приложение или заблокировали экран во время записи: телефон отключает
+  // микрофон, поэтому останавливаем запись и переводим то, что успели записать.
+  // Вернулись в приложение: снова держим экран включённым.
+  const onVisibility = useRef<() => void>(() => {});
+  useEffect(() => {
+    onVisibility.current = () => {
+      const r = rec.current;
+      if (!r.stream || r.stopping) return;
+      if (document.visibilityState === "hidden") {
+        flash("Запись остановлена: приложение свернули или экран заблокировался. Записанное переводится.", 6000);
+        stopRecording();
+      } else {
+        void keepScreenOn();
+      }
+    };
+  });
+  useEffect(() => {
+    const handler = () => onVisibility.current();
+    document.addEventListener("visibilitychange", handler);
+    return () => document.removeEventListener("visibilitychange", handler);
+  }, []);
 
   useEffect(
     () => () => {
@@ -609,7 +663,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       </main>
 
       <footer className="flex flex-col items-center gap-2 border-t border-zinc-200 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 dark:border-zinc-800">
-        <div className="h-5 text-sm text-zinc-500" aria-live="polite">
+        <div className="min-h-5 text-center text-sm text-zinc-500" aria-live="polite">
           {notice ||
             (phase === "recording"
               ? `Запись ${formatSeconds(seconds)} / ${formatSeconds(MAX_RECORDING_SECONDS)}`
