@@ -3,18 +3,21 @@ import OpenAI, { toFile } from "openai";
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { supabaseConfigured } from "@/lib/supabase/env";
 import { MAX_AUDIO_BYTES } from "@/lib/config";
+import { findLanguage } from "@/lib/languages";
 
 export const maxDuration = 60;
 
 const TRANSCRIBE_MODEL = process.env.OPENAI_TRANSCRIBE_MODEL || "gpt-transcribe";
 const TRANSLATE_MODEL = "claude-opus-5-5";
 
-const SYSTEM_PROMPT = `You are a professional Finnish-to-Russian interpreter.
+function systemPrompt(language: string): string {
+  return `You are a professional Finnish-to-${language} interpreter.
 You receive a transcript of spoken Finnish (it may contain colloquial speech, filler words or recognition errors).
-Translate it into natural, fluent Russian that preserves the meaning, tone and register of the speaker.
+Translate it into natural, fluent ${language} that preserves the meaning, tone and register of the speaker.
 If a word was clearly misrecognised, translate what the speaker most likely meant.
 Earlier lines of the same conversation may be given for context: use them only to keep names, terms and references consistent, and do not translate them again.
-Reply with the Russian translation only: no notes, no quotes, no transliteration.`;
+Reply with the ${language} translation only: no notes, no quotes, no transliteration.`;
+}
 
 type ErrorBody = { error: string };
 
@@ -48,9 +51,6 @@ export async function POST(request: Request) {
 
   if (!process.env.OPENAI_API_KEY) {
     return fail(500, "Не задан ключ OPENAI_API_KEY в настройках Vercel.");
-  }
-  if (!process.env.ANTHROPIC_API_KEY) {
-    return fail(500, "Не задан ключ ANTHROPIC_API_KEY в настройках Vercel.");
   }
 
   let form: FormData;
@@ -90,6 +90,13 @@ export async function POST(request: Request) {
       return Response.json({ error: "too_long", status }, { status: 413 });
     }
     return Response.json({ error: "no_credits", reason: status?.reason ?? precheck?.reason, status }, { status: 402 });
+  }
+
+  // Настройки пользователя: нужен ли перевод и на какой язык.
+  const wantTranslation = form.get("translate") !== "0";
+  const language = findLanguage(String(form.get("target") ?? ""));
+  if (wantTranslation && !process.env.ANTHROPIC_API_KEY) {
+    return fail(500, "Не задан ключ ANTHROPIC_API_KEY в настройках Vercel.");
   }
 
   let context: string[] = [];
@@ -147,12 +154,12 @@ export async function POST(request: Request) {
     return data;
   }
 
-  if (!finnish) {
-    return Response.json({ finnish: "", russian: "", status: await charge() });
+  if (!finnish || !wantTranslation) {
+    return Response.json({ finnish, translation: "", status: await charge() });
   }
 
-  // 2. Перевод на русский
-  let russian: string;
+  // 2. Перевод на выбранный язык
+  let translation: string;
   try {
     const anthropic = new Anthropic();
     const contextBlock = context.length
@@ -164,30 +171,30 @@ export async function POST(request: Request) {
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
       output_config: { effort: "low" },
-      system: SYSTEM_PROMPT,
+      system: systemPrompt(language.english),
       messages: [
         {
           role: "user",
-          content: `${contextBlock}Translate this Finnish transcript into Russian:\n<transcript>\n${finnish}\n</transcript>`,
+          content: `${contextBlock}Translate this Finnish transcript into ${language.english}:\n<transcript>\n${finnish}\n</transcript>`,
         },
       ],
     });
     if (response.stop_reason === "refusal") {
-      return Response.json({ finnish, russian: "", error: "Модель отказалась переводить этот текст." });
+      return Response.json({ finnish, translation: "", error: "Модель отказалась переводить этот текст." });
     }
-    russian = response.content
+    translation = response.content
       .flatMap((block) => (block.type === "text" ? [block.text] : []))
       .join("")
       .trim();
   } catch (error) {
     console.error("Translation failed", error);
     if (error instanceof Anthropic.AuthenticationError) {
-      return Response.json({ finnish, russian: "", error: "Anthropic не принял ключ. Проверьте ANTHROPIC_API_KEY." });
+      return Response.json({ finnish, translation: "", error: "Anthropic не принял ключ. Проверьте ANTHROPIC_API_KEY." });
     }
-    return Response.json({ finnish, russian: "", error: "Не удалось перевести текст." });
+    return Response.json({ finnish, translation: "", error: "Не удалось перевести текст." });
   }
 
   // Перевод получен: учитываем время этой части и возвращаем новый баланс.
-  const newStatus = russian ? await charge() : (await supabase.rpc("translation_status")).data;
-  return Response.json({ finnish, russian, status: newStatus });
+  const newStatus = translation ? await charge() : (await supabase.rpc("translation_status")).data;
+  return Response.json({ finnish, translation, status: newStatus });
 }

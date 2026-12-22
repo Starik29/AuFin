@@ -21,7 +21,12 @@
 - The owner speaks Russian: reply in Russian, in plain language.
 
 ## Decisions (MVP)
-- Direction: Finnish -> Russian only.
+- Direction: Finnish speech -> target language chosen in Settings (gear icon in
+  the chat header; default Russian; list in src/lib/languages.ts). Settings are
+  per device (localStorage "aufin.settings"): translation on/off (off = Finnish
+  text only, no Claude call, same price), show Finnish text, target language.
+  /api/translate takes form fields `translate` ("0"/"1") and `target` (code) and
+  returns { finnish, translation, status }.
 - Accounts: open sign-up for anyone (Supabase Auth, email + password, email
   confirmation required). Pages: /signup, /login, /forgot-password,
   /reset-password; email links land on /auth/confirm (token_hash or PKCE code).

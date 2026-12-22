@@ -26,12 +26,16 @@ import {
 import { balanceLabel, blockedMessage, minutesLeft, type TranslationStatus } from "@/lib/status";
 import { getSupabase } from "@/lib/supabase/client";
 import { supabaseConfigured } from "@/lib/supabase/env";
+import { DEFAULT_TARGET, findLanguage, TARGET_LANGUAGES, type TargetCode } from "@/lib/languages";
 
 type Message = {
   id: string;
   time: string;
   finnish: string;
-  russian: string;
+  /** Перевод (раньше поле называлось russian). */
+  translation: string;
+  /** Короткое имя языка перевода, например RU. */
+  lang?: string;
   error?: string;
   /** Части записи ещё обрабатываются. */
   pending?: boolean;
@@ -40,6 +44,40 @@ type Message = {
 type Phase = "idle" | "recording" | "processing";
 
 const CHAT_KEY = "aufin.chat";
+/** Настройки отображения и перевода (localStorage, на этом устройстве). */
+const SETTINGS_KEY = "aufin.settings";
+
+type Settings = { showFinnish: boolean; translate: boolean; target: TargetCode };
+const DEFAULT_SETTINGS: Settings = { showFinnish: true, translate: true, target: DEFAULT_TARGET };
+
+function readSettings(): Settings {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") as Partial<Settings>;
+    const s: Settings = {
+      showFinnish: raw.showFinnish !== false,
+      translate: raw.translate !== false,
+      target: findLanguage(raw.target).code,
+    };
+    // Хотя бы что-то одно должно показываться.
+    if (!s.translate) s.showFinnish = true;
+    return s;
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+/** Показывать ли финский текст сообщения. */
+function showsFinnish(m: Message, settings: Settings): boolean {
+  return Boolean(m.finnish) && (settings.showFinnish || !m.translation);
+}
+
+function messageToText(m: Message, settings: Settings): string {
+  const lines: string[] = [];
+  if (showsFinnish(m, settings)) lines.push(`FI: ${m.finnish}`);
+  if (m.translation || m.error) lines.push(`${m.lang ?? "RU"}: ${m.translation || m.error}`);
+  return lines.join("\n");
+}
+
 /** Подсказка про «Не беспокоить» скрыта навсегда (localStorage). */
 const DND_TIP_KEY = "aufin.dndTipHidden";
 
@@ -55,10 +93,8 @@ function formatSeconds(total: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-function chatToText(messages: Message[]): string {
-  return messages
-    .map((m) => [`[${m.time}]`, `FI: ${m.finnish}`, `RU: ${m.russian || m.error || ""}`].join("\n"))
-    .join("\n\n");
+function chatToText(messages: Message[], settings: Settings): string {
+  return messages.map((m) => `[${m.time}]\n${messageToText(m, settings)}`).join("\n\n");
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -137,7 +173,7 @@ const SILENCE_MS = 450;
 const MONITOR_MS = 100;
 
 type PartResult =
-  | { kind: "ok"; finnish: string; russian: string; error?: string; status?: TranslationStatus }
+  | { kind: "ok"; finnish: string; translation: string; error?: string; status?: TranslationStatus }
   | { kind: "stop"; message: string; status?: TranslationStatus }
   | { kind: "error"; message: string };
 
@@ -148,6 +184,8 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
   const [seconds, setSeconds] = useState(0);
   const [notice, setNotice] = useState("");
   const [showTip, setShowTip] = useState(false);
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [status, setStatus] = useState<TranslationStatus | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -173,6 +211,8 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     gotError: false,
     queue: Promise.resolve() as Promise<void>,
     wakeLock: null as WakeLockSentinel | null,
+    translate: true,
+    target: DEFAULT_TARGET as string,
   });
 
   // Чат живёт только в этой вкладке (sessionStorage): переживает обновление страницы,
@@ -181,7 +221,11 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     const saved = sessionStorage.getItem(CHAT_KEY);
     if (saved) {
       try {
-        const restored = (JSON.parse(saved) as Message[]).map((m) => ({ ...m, pending: false }));
+        const restored = (JSON.parse(saved) as (Message & { russian?: string })[]).map(({ russian, ...m }) => ({
+          ...m,
+          translation: m.translation ?? russian ?? "",
+          pending: false,
+        }));
         // eslint-disable-next-line react-hooks/set-state-in-effect -- restore chat once on mount
         setMessages(restored);
       } catch {
@@ -204,6 +248,20 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         if (data) setStatus(data as TranslationStatus);
       });
   }, []);
+
+  // Настройки этого устройства.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- read localStorage once on mount
+    setSettings(readSettings());
+  }, []);
+
+  function changeSettings(next: Settings) {
+    if (!next.translate) next = { ...next, showFinnish: true };
+    setSettings(next);
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+    } catch {}
+  }
 
   // Подсказка про «Не беспокоить» видна сразу, пока её не скрыли навсегда.
   useEffect(() => {
@@ -239,6 +297,8 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       form.append("recording_id", r.recordingId);
       form.append("seconds", String(partSeconds));
       form.append("context", JSON.stringify(context));
+      form.append("translate", r.translate ? "1" : "0");
+      form.append("target", r.target);
       try {
         const res = await fetch("/api/translate", { method: "POST", body: form });
         if (res.status === 401) {
@@ -247,7 +307,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         }
         const data = (await res.json()) as {
           finnish?: string;
-          russian?: string;
+          translation?: string;
           error?: string;
           status?: TranslationStatus;
         };
@@ -258,7 +318,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
           return { kind: "stop", message: "Достигнут максимум записи: 30 минут.", status: data.status };
         }
         if (!res.ok) return { kind: "error", message: data.error || "Ошибка сервера." };
-        return { kind: "ok", finnish: data.finnish ?? "", russian: data.russian ?? "", error: data.error, status: data.status };
+        return { kind: "ok", finnish: data.finnish ?? "", translation: data.translation ?? "", error: data.error, status: data.status };
       } catch {
         return { kind: "error", message: "Нет связи с сервером." };
       }
@@ -313,8 +373,8 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
             updateMessage(messageId, (m) => ({
               ...m,
               finnish: [m.finnish, result.finnish].filter(Boolean).join(" "),
-              russian: [m.russian, result.russian].filter(Boolean).join(" "),
-              error: result.russian ? m.error : result.error || "Часть не переведена.",
+              translation: [m.translation, result.translation].filter(Boolean).join(" "),
+              error: result.translation || !rec.current.translate ? m.error : result.error || "Часть не переведена.",
             }));
           }
         } else if (result.kind === "stop") {
@@ -483,7 +543,11 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
 
     const id = crypto.randomUUID();
     const time = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-    setMessages((prev) => [...prev, { id, time, finnish: "", russian: "", pending: true }]);
+    const language = findLanguage(settings.target);
+    setMessages((prev) => [
+      ...prev,
+      { id, time, finnish: "", translation: "", lang: settings.translate ? language.short : undefined, pending: true },
+    ]);
 
     rec.current = {
       ...rec.current,
@@ -501,6 +565,8 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       gotText: false,
       gotError: false,
       queue: Promise.resolve(),
+      translate: settings.translate,
+      target: language.code,
     };
     startSegment();
     setSeconds(0);
@@ -570,11 +636,11 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
 
   async function copyAll() {
     if (!messages.length) return;
-    flash((await copyText(chatToText(messages))) ? "Чат скопирован" : "Не удалось скопировать");
+    flash((await copyText(chatToText(messages, settings))) ? "Чат скопирован" : "Не удалось скопировать");
   }
 
   async function copyOne(m: Message) {
-    flash((await copyText(`FI: ${m.finnish}\nRU: ${m.russian}`)) ? "Скопировано" : "Не удалось скопировать");
+    flash((await copyText(messageToText(m, settings))) ? "Скопировано" : "Не удалось скопировать");
   }
 
   function clearChat() {
@@ -593,14 +659,34 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
 
   return (
     <div className="mx-auto flex h-dvh w-full max-w-2xl flex-col">
+      {settingsOpen && (
+        <SettingsDialog settings={settings} onChange={changeSettings} onClose={() => setSettingsOpen(false)} />
+      )}
       <header className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
-        <h1 className="text-lg font-semibold">AuFin <span className="hidden font-normal text-zinc-500 sm:inline">FI → RU</span></h1>
+        <h1 className="text-lg font-semibold">
+          AuFin{" "}
+          <span className="hidden font-normal text-zinc-500 sm:inline">
+            {settings.translate ? `FI → ${findLanguage(settings.target).short}` : "FI"}
+          </span>
+        </h1>
         <div className="flex gap-1 whitespace-nowrap text-sm">
           <button onClick={copyAll} disabled={!messages.length} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
-            Копировать всё
+            Копировать
           </button>
           <button onClick={clearChat} disabled={!messages.length || busy} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
             Очистить
+          </button>
+          <button
+            onClick={() => setSettingsOpen(true)}
+            disabled={busy}
+            aria-label="Настройки"
+            title="Настройки"
+            className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" />
+              <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
+            </svg>
           </button>
           <button onClick={onLogout} disabled={busy} className="rounded-lg px-2 py-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800" title="Выйти">
             Выйти
@@ -658,15 +744,25 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
                 </button>
               )}
             </div>
-            {m.finnish && (
-              <p className="text-zinc-600 dark:text-zinc-400"><span className="mr-1 text-xs font-semibold">FI</span>{m.finnish}</p>
+            {showsFinnish(m, settings) && (
+              <p className={m.translation ? "text-zinc-600 dark:text-zinc-400" : "text-lg text-zinc-900 dark:text-zinc-100"}>
+                <span className="mr-1 text-xs font-semibold text-zinc-500">FI</span>
+                {m.finnish}
+              </p>
             )}
-            {m.russian && (
-              <p className="mt-2 text-lg text-zinc-900 dark:text-zinc-100"><span className="mr-1 text-xs font-semibold text-zinc-500">RU</span>{m.russian}</p>
+            {m.translation && (
+              <p className={`text-lg text-zinc-900 dark:text-zinc-100 ${showsFinnish(m, settings) ? "mt-2" : ""}`}>
+                <span className="mr-1 text-xs font-semibold text-zinc-500">{m.lang ?? "RU"}</span>
+                {m.translation}
+              </p>
             )}
             {m.pending && (
               <p className="mt-2 animate-pulse text-sm text-zinc-500">
-                {m.finnish ? "Перевожу дальше…" : "Слушаю… перевод появится после остановки записи (при длинной записи — частями, примерно каждые 2 минуты)."}
+                {m.finnish
+                  ? m.lang
+                    ? "Перевожу дальше…"
+                    : "Распознаю дальше…"
+                  : `Слушаю… ${m.lang ? "перевод" : "текст"} появится после остановки записи (при длинной записи — частями, примерно каждые 2 минуты).`}
               </p>
             )}
             {!m.pending && m.error && <p className="mt-2 text-sm text-red-600">{m.error}</p>}
@@ -728,6 +824,92 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
           )}
         </button>
       </footer>
+    </div>
+  );
+}
+
+function SettingsDialog({
+  settings,
+  onChange,
+  onClose,
+}: {
+  settings: Settings;
+  onChange: (s: Settings) => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const row = "flex items-center justify-between gap-4 py-3";
+  return (
+    <div className="fixed inset-0 z-20 flex items-end justify-center bg-black/40 sm:items-center" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-t-2xl bg-white px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-4 shadow-xl sm:rounded-2xl dark:bg-zinc-900"
+      >
+        <div className="mb-1 flex items-center justify-between">
+          <h2 id="settings-title" className="text-lg font-semibold">
+            Настройки
+          </h2>
+          <button onClick={onClose} className="rounded-lg px-2 py-1 text-sm text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+            Готово
+          </button>
+        </div>
+        <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
+          <label className={row}>
+            <span>
+              Перевод
+              <span className="block text-xs text-zinc-500">Если выключить, будет только финский текст.</span>
+            </span>
+            <input
+              type="checkbox"
+              className="h-5 w-5 shrink-0"
+              checked={settings.translate}
+              onChange={(e) => onChange({ ...settings, translate: e.target.checked })}
+            />
+          </label>
+          <label className={`${row} ${settings.translate ? "" : "opacity-50"}`}>
+            <span>Язык перевода</span>
+            <select
+              className="rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+              value={settings.target}
+              disabled={!settings.translate}
+              onChange={(e) => onChange({ ...settings, target: findLanguage(e.target.value).code })}
+            >
+              {TARGET_LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={`${row} ${settings.translate ? "" : "opacity-50"}`}>
+            <span>
+              Финский текст
+              <span className="block text-xs text-zinc-500">
+                {settings.translate ? "Показывать распознанный финский текст над переводом." : "Нужен, когда перевод выключен."}
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              className="h-5 w-5 shrink-0"
+              checked={settings.showFinnish}
+              disabled={!settings.translate}
+              onChange={(e) => onChange({ ...settings, showFinnish: e.target.checked })}
+            />
+          </label>
+        </div>
+        <p className="mt-3 text-xs text-zinc-500">
+          Настройки сохраняются на этом устройстве. Язык и перевод применяются к новым записям; финский текст можно скрыть
+          и снова показать в любой момент. Стоимость записи от настроек не зависит.
+        </p>
+      </div>
     </div>
   );
 }
