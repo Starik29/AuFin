@@ -516,6 +516,12 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
   }
 
   const left = minutesLeft(status);
+  // Если есть только суточные минуты, их остаток уже показан в минутах.
+  const onlyDaily =
+    (status?.daily_free_units ?? 0) > 0 &&
+    !(status?.trial_remaining ?? 0) &&
+    !(status?.pack_balance ?? 0) &&
+    !(status?.pass_until && new Date(status.pass_until) > new Date());
   const busy = phase !== "idle";
 
   return (
@@ -539,7 +545,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         <span className="truncate" title={email}>{email}</span>
         <span className="whitespace-nowrap">
           {balanceLabel(status)}
-          {left !== null && left > 0 && <span className="ml-1">(≈{left} мин)</span>}
+          {left !== null && left > 0 && !onlyDaily && <span className="ml-1">(≈{left} мин)</span>}
         </span>
       </div>
 

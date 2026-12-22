@@ -61,7 +61,7 @@
   - time passes (e.g. 1 day / 1 week): 100 translations per calendar day
     (Europe/Helsinki) for ANY pass, no total cap for the period
     (profiles.pass_until + pass_daily_cap). Packs have no daily limit.
-- Spend order per translation: free trial -> active pass -> pack balance.
+- Spend order per translation: daily free (promo) -> free trial -> active pass -> pack balance.
 - Out-of-credits messages (translation_status.reason):
   - trial_used_up -> "Закончились бесплатные переводы" (owner's wording)
   - paid_used_up  -> "Закончились купленные переводы"
@@ -73,4 +73,8 @@
   `select public.grant_free_minutes('email', 200, 'note');` in the SQL Editor.
   Minutes go to trial_remaining (200 min = 100 translations; re-running resets,
   not adds). List: `select * from public.promo_accounts;` (owner only).
+- Daily free minutes (renew every Helsinki calendar day): profiles.daily_free_units,
+  usage_events.source = 'daily', spent first (admin -> daily -> trial -> pass -> pack).
+  Grant: `select public.grant_daily_minutes('email', 200, 'note');` (0 = off).
+  When used up: reason daily_free_limit. Given to the owner's two test accounts.
 - Build order: 1) accounts + DB, 2) trial limit + usage tracking, 3) Stripe.
