@@ -205,6 +205,16 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       });
   }, []);
 
+  // Подсказка про «Не беспокоить» видна сразу, пока её не скрыли навсегда.
+  useEffect(() => {
+    try {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- read localStorage once on mount
+      if (!localStorage.getItem(DND_TIP_KEY)) setShowTip(true);
+    } catch {
+      // localStorage недоступен (приватный режим): подсказку не показываем.
+    }
+  }, []);
+
   const blocked = status !== null && !status.allowed;
 
   const flash = useCallback((text: string, ms = 3000) => {
@@ -497,11 +507,6 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     setPhase("recording");
     rec.current.monitor = setInterval(monitorTick, MONITOR_MS);
     void keepScreenOn();
-    try {
-      if (!localStorage.getItem(DND_TIP_KEY)) setShowTip(true);
-    } catch {
-      // localStorage недоступен (приватный режим): подсказку не показываем.
-    }
     // Микрофон отключился (звонок, другое приложение): сохраняем и переводим записанное.
     stream.getAudioTracks().forEach((t) =>
       t.addEventListener("ended", () => {
