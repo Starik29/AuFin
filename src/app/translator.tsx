@@ -542,7 +542,14 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       </header>
 
       <div className="flex items-center justify-between gap-2 border-b border-zinc-200 px-4 py-1.5 text-xs text-zinc-500 dark:border-zinc-800">
-        <span className="truncate" title={email}>{email}</span>
+        <span className="flex min-w-0 items-center gap-2">
+          {status?.is_manager && (
+            <Link href="/admin" className="shrink-0 rounded-md bg-zinc-900 px-2 py-0.5 font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
+              Управление
+            </Link>
+          )}
+          <span className="truncate" title={email}>{email}</span>
+        </span>
         <span className="whitespace-nowrap">
           {balanceLabel(status)}
           {left !== null && left > 0 && !onlyDaily && <span className="ml-1">(≈{left} мин)</span>}

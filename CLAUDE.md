@@ -65,7 +65,8 @@
 - Out-of-credits messages (translation_status.reason):
   - trial_used_up -> "Закончились бесплатные переводы" (owner's wording)
   - paid_used_up  -> "Закончились купленные переводы"
-  - pass_daily_limit -> "Исчерпан дневной лимит пропуска (100 переводов)"
+  - pass_daily_limit -> "Исчерпан дневной лимит пропуска..."
+  - daily_free_limit, blocked (manager can block accounts)
 - Owner: Finnish toiminimi, VAT-exempt (< EUR 20k). Vercel must move to Pro
   before taking payments (Hobby is non-commercial).
 - Promo/test accounts (free, for testing and advertising): owner creates the
@@ -77,4 +78,11 @@
   usage_events.source = 'daily', spent first (admin -> daily -> trial -> pass -> pack).
   Grant: `select public.grant_daily_minutes('email', 200, 'note');` (0 = off).
   When used up: reason daily_free_limit. Given to the owner's two test accounts.
+- Manager (one account, profiles.is_manager, unique): page /admin (link
+  "Управление" in the chat strip). Statistics, account editing (daily/one-off
+  minutes, pack, pass days, unlimited, block, note), global settings in
+  app_settings (trial for new accounts, pass daily cap, daily_reset_hour in
+  Helsinki time used by helsinki_day_start()), transfer of manager rights.
+  All via SECURITY DEFINER rpc admin_* guarded by _require_manager(). The first
+  manager is set by hand in SQL (email not stored in the repo).
 - Build order: 1) accounts + DB, 2) trial limit + usage tracking, 3) Stripe.

@@ -1,8 +1,10 @@
 /** Ответ функции translation_status из базы. */
 export type TranslationStatus = {
   allowed: boolean;
-  reason: "trial_used_up" | "paid_used_up" | "pass_daily_limit" | "daily_free_limit" | "no_profile" | null;
+  reason: "trial_used_up" | "paid_used_up" | "pass_daily_limit" | "daily_free_limit" | "blocked" | "no_profile" | null;
   is_admin?: boolean;
+  is_manager?: boolean;
+  next_reset?: string;
   trial_remaining?: number;
   pack_balance?: number;
   pass_until?: string | null;
@@ -18,10 +20,12 @@ export function blockedMessage(reason: TranslationStatus["reason"]): string {
       return "Закончились бесплатные переводы";
     case "paid_used_up":
       return "Закончились купленные переводы";
+    case "blocked":
+      return "Аккаунт заблокирован. Обратитесь к администратору.";
     case "daily_free_limit":
-      return "Исчерпан суточный лимит бесплатных минут. Новые будут доступны завтра.";
+      return "Исчерпан суточный лимит бесплатных минут. Новые появятся после обнуления.";
     case "pass_daily_limit":
-      return "Исчерпан дневной лимит пропуска (100 переводов). Новые будут доступны завтра.";
+      return "Исчерпан дневной лимит пропуска. Новые переводы появятся после обнуления.";
     default:
       return "Переводы недоступны";
   }
