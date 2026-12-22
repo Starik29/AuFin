@@ -47,7 +47,7 @@ export function balanceLabel(s: TranslationStatus | null): string {
   const parts: string[] = [];
   if ((s.daily_free_units ?? 0) > 0) {
     const left = Math.max(0, (s.daily_free_units ?? 0) - (s.daily_used_today ?? 0)) * 2;
-    parts.push(`Сегодня: ${left} из ${(s.daily_free_units ?? 0) * 2} мин`);
+    parts.push(`Осталось на сегодня: ${left} из ${(s.daily_free_units ?? 0) * 2} мин`);
   }
   if ((s.trial_remaining ?? 0) > 0) parts.push(`Бесплатных: ${s.trial_remaining}`);
   if (s.pass_until && new Date(s.pass_until) > new Date()) {
