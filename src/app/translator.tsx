@@ -40,6 +40,8 @@ type Message = {
 type Phase = "idle" | "recording" | "processing";
 
 const CHAT_KEY = "aufin.chat";
+/** Подсказка про «Не беспокоить» скрыта навсегда (localStorage). */
+const DND_TIP_KEY = "aufin.dndTipHidden";
 
 function pickMimeType(): string | undefined {
   if (typeof MediaRecorder === "undefined") return undefined;
@@ -145,6 +147,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [seconds, setSeconds] = useState(0);
   const [notice, setNotice] = useState("");
+  const [showTip, setShowTip] = useState(false);
   const [status, setStatus] = useState<TranslationStatus | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -494,6 +497,11 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     setPhase("recording");
     rec.current.monitor = setInterval(monitorTick, MONITOR_MS);
     void keepScreenOn();
+    try {
+      if (!localStorage.getItem(DND_TIP_KEY)) setShowTip(true);
+    } catch {
+      // localStorage недоступен (приватный режим): подсказку не показываем.
+    }
     // Микрофон отключился (звонок, другое приложение): сохраняем и переводим записанное.
     stream.getAudioTracks().forEach((t) =>
       t.addEventListener("ended", () => {
@@ -653,7 +661,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
             )}
             {m.pending && (
               <p className="mt-2 animate-pulse text-sm text-zinc-500">
-                {m.finnish ? "Перевожу дальше…" : "Слушаю… первая часть перевода появится после паузы в речи."}
+                {m.finnish ? "Перевожу дальше…" : "Слушаю… перевод появится после остановки записи (при длинной записи — частями, примерно каждые 2 минуты)."}
               </p>
             )}
             {!m.pending && m.error && <p className="mt-2 text-sm text-red-600">{m.error}</p>}
@@ -663,6 +671,30 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       </main>
 
       <footer className="flex flex-col items-center gap-2 border-t border-zinc-200 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 dark:border-zinc-800">
+        {showTip && (
+          <div role="note" className="w-full rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            <p>
+              Совет: включите на телефоне режим «Не беспокоить», чтобы звонки и уведомления не прерывали запись и не
+              попадали в неё.
+            </p>
+            <div className="mt-1.5 flex justify-end gap-3 text-xs font-medium">
+              <button onClick={() => setShowTip(false)} className="hover:underline">
+                Понятно
+              </button>
+              <button
+                onClick={() => {
+                  try {
+                    localStorage.setItem(DND_TIP_KEY, "1");
+                  } catch {}
+                  setShowTip(false);
+                }}
+                className="hover:underline"
+              >
+                Больше не показывать
+              </button>
+            </div>
+          </div>
+        )}
         <div className="min-h-5 text-center text-sm text-zinc-500" aria-live="polite">
           {notice ||
             (phase === "recording"
