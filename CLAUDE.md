@@ -34,7 +34,7 @@
 - Database: Supabase Postgres, EU region, RLS on every table. No translation
   history stored (chat stays in the browser session only).
 - Long recordings: up to 30 minutes. The browser cuts the recording into parts
-  at pauses (40-90 s each, src/lib/config.ts) and sends them in order; each
+  at pauses between 1:50 and 2:00 (hard cut at 2:00 if no pause; src/lib/config.ts) and sends them in order; each
   part's text is appended live to the same chat message.
 - Billing: 1 translation = every started 2 minutes of one recording
   (table recordings; units = ceil(total_seconds / 120)).
