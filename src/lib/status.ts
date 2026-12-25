@@ -1,5 +1,5 @@
-import { unitsToMinutes } from "./config";
 import type { Dictionary } from "./i18n";
+import { withMinutes } from "./legacy-units";
 
 /** Ответ функции translation_status из базы. */
 export type TranslationStatus = {
@@ -8,13 +8,15 @@ export type TranslationStatus = {
   is_admin?: boolean;
   is_manager?: boolean;
   next_reset?: string;
-  trial_remaining?: number;
-  pack_balance?: number;
+  trial_minutes?: number;
+  trial_used_minutes?: number;
+  pack_minutes?: number;
+  pack_used_minutes?: number;
   pass_until?: string | null;
-  pass_used_today?: number;
-  pass_daily_cap?: number;
-  daily_free_units?: number;
-  daily_used_today?: number;
+  pass_used_minutes?: number;
+  pass_daily_minutes?: number;
+  daily_free_minutes?: number;
+  daily_used_minutes?: number;
 };
 
 export function blockedMessage(reason: TranslationStatus["reason"], t: Dictionary): string {
@@ -34,9 +36,6 @@ export function blockedMessage(reason: TranslationStatus["reason"], t: Dictionar
   }
 }
 
-/** Сколько шагов по 2 минуты уже потрачено за всё время, по источникам. */
-export type UsedUnits = { trial: number; pack: number };
-
 /** Остаток одного вида, в минутах записи. total = null, пока неизвестно, из скольки. */
 export type MinuteRow = { left: number; total: number | null } & (
   | { kind: "daily" | "trial" | "pack" }
@@ -44,27 +43,33 @@ export type MinuteRow = { left: number; total: number | null } & (
 );
 
 /** Остатки для меню аккаунта, в порядке списания. Пусто, если минут нет и не было. */
-export function minuteRows(s: TranslationStatus | null, used: UsedUnits | null): MinuteRow[] {
-  if (!s) return [];
+export function minuteRows(status: TranslationStatus | null): MinuteRow[] {
+  if (!status) return [];
+  const s = withMinutes(status, {
+    trial_minutes: "trial_remaining",
+    pack_minutes: "pack_balance",
+    pass_used_minutes: "pass_used_today",
+    pass_daily_minutes: "pass_daily_cap",
+    daily_free_minutes: "daily_free_units",
+    daily_used_minutes: "daily_used_today",
+  });
   const rows: MinuteRow[] = [];
-  const dailyTotal = s.daily_free_units ?? 0;
+  const dailyTotal = s.daily_free_minutes ?? 0;
   if (dailyTotal > 0) {
-    const left = Math.max(0, dailyTotal - (s.daily_used_today ?? 0));
-    rows.push({ kind: "daily", left: unitsToMinutes(left), total: unitsToMinutes(dailyTotal) });
+    rows.push({ kind: "daily", left: Math.max(0, dailyTotal - (s.daily_used_minutes ?? 0)), total: dailyTotal });
   }
   // Бесплатные и пакет: в базе хранится только остаток, поэтому всего = остаток + потрачено.
-  const balance = (kind: "trial" | "pack", left: number): MinuteRow => ({
+  const balance = (kind: "trial" | "pack", left = 0, used?: number): MinuteRow => ({
     kind,
-    left: unitsToMinutes(left),
-    total: used ? unitsToMinutes(left + used[kind]) : null,
+    left,
+    total: used === undefined ? null : left + used,
   });
-  const trial = balance("trial", s.trial_remaining ?? 0);
-  const pack = balance("pack", s.pack_balance ?? 0);
+  const trial = balance("trial", s.trial_minutes, s.trial_used_minutes);
+  const pack = balance("pack", s.pack_minutes, s.pack_used_minutes);
   if (trial.left) rows.push(trial);
   if (s.pass_until && new Date(s.pass_until) > new Date()) {
-    const cap = s.pass_daily_cap ?? 100;
-    const left = Math.max(0, cap - (s.pass_used_today ?? 0));
-    rows.push({ kind: "pass", until: s.pass_until, left: unitsToMinutes(left), total: unitsToMinutes(cap) });
+    const total = s.pass_daily_minutes ?? 200;
+    rows.push({ kind: "pass", until: s.pass_until, left: Math.max(0, total - (s.pass_used_minutes ?? 0)), total });
   }
   if (pack.left) rows.push(pack);
   // Всё израсходовано: показываем «0 из N», а не пустое место.

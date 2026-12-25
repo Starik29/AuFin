@@ -20,7 +20,7 @@ export const en: Dictionary = {
     offlineBanner: "No internet connection. Recording and translation are unavailable; your chat is saved.",
     emptySpeak: "Tap the microphone and speak in the original language.",
     emptyLive: "The translation appears as you record.",
-    emptyLimits: "Record up to 30 minutes. Minutes are charged in twos: for every 2 minutes of recording started.",
+    emptyLimits: "Record up to 30 minutes. Each started minute of recording uses 1 minute.",
     translatingMore: "Translating the next part…",
     transcribingMore: "Transcribing the next part…",
     listeningTranslation:
