@@ -124,6 +124,9 @@
   minutes, pack, pass days, unlimited, block, note), global settings in
   app_settings (trial for new accounts, pass daily cap, daily_reset_hour in
   Helsinki time used by helsinki_day_start()), transfer of manager rights.
+  Transfer goes only to a registered account with a confirmed email: the page
+  checks it first (admin_users), then asks "Вы уверены?"; admin_transfer_manager
+  checks again in the database.
   All via SECURITY DEFINER rpc admin_* guarded by _require_manager(). The first
   manager is set by hand in SQL (email not stored in the repo).
 - User feedback: item "Отзыв" in the account menu (src/app/feedback.tsx) -> rpc
