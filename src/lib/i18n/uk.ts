@@ -36,7 +36,6 @@ export const uk: Dictionary = {
     start: "Почати запис",
     stop: "Зупинити запис",
     copiedAll: "Чат скопійовано",
-    copied: "Скопійовано",
     copyFailed: "Не вдалося скопіювати",
     clearConfirm: "Очистити чат? Переклади буде видалено.",
     maxReached: "Досягнуто максимуму запису: 30 хвилин.",

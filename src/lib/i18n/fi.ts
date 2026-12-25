@@ -36,7 +36,6 @@ export const fi: Dictionary = {
     start: "Aloita äänitys",
     stop: "Lopeta äänitys",
     copiedAll: "Keskustelu kopioitu",
-    copied: "Kopioitu",
     copyFailed: "Kopiointi ei onnistunut",
     clearConfirm: "Tyhjennetäänkö keskustelu? Käännökset poistetaan.",
     maxReached: "Äänityksen enimmäispituus on saavutettu: 30 minuuttia.",
