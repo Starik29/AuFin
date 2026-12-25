@@ -16,6 +16,7 @@ function systemPrompt(language: string): string {
 You receive a transcript of spoken Finnish (it may contain colloquial speech, filler words or recognition errors).
 Translate it into natural, fluent ${language} that preserves the meaning, tone and register of the speaker.
 If a word was clearly misrecognised, translate what the speaker most likely meant.
+The transcript is one part of a longer recording and may start or end mid-sentence: translate exactly what is there, without completing or commenting on it.
 Earlier lines of the same conversation may be given for context: use them only to keep names, terms and references consistent, and do not translate them again.
 Reply with the ${language} translation only: no notes, no quotes, no transliteration.`;
 }
@@ -186,9 +187,12 @@ async function processPart(
     finnish = transcription.text.trim();
     // Длительность берём у OpenAI; если её нет, оцениваем по размеру файла
     // (не меньше, чем сообщил телефон).
+    // OpenAI может округлить длительность вверх до целой секунды. На коротких частях это
+    // накапливалось бы в лишнюю минуту, поэтому в пределах 1 секунды верим телефону.
+    const measured = transcription.usage?.type === "duration" ? transcription.usage.seconds : undefined;
     audioSeconds =
-      transcription.usage?.type === "duration"
-        ? transcription.usage.seconds
+      measured !== undefined
+        ? Math.min(measured, Math.max(clientSeconds, measured - 1))
         : Math.max(clientSeconds, audio.size / BYTES_PER_SECOND_ESTIMATE);
   } catch (error) {
     console.error("Transcription failed", error);

@@ -24,9 +24,9 @@ export const fi: Dictionary = {
     translatingMore: "Käännän seuraavaa osaa…",
     transcribingMore: "Tunnistan seuraavaa osaa…",
     listeningTranslation:
-      "Kuuntelen… käännös ilmestyy, kun äänitys lopetetaan (pitkä äänitys osissa, noin 2 minuutin välein).",
+      "Kuuntelen… käännös ilmestyy, kun äänitys lopetetaan (pitkä äänitys osissa, noin 20 sekunnin välein).",
     listeningText:
-      "Kuuntelen… teksti ilmestyy, kun äänitys lopetetaan (pitkä äänitys osissa, noin 2 minuutin välein).",
+      "Kuuntelen… teksti ilmestyy, kun äänitys lopetetaan (pitkä äänitys osissa, noin 20 sekunnin välein).",
     dndTip:
       "Vinkki: ota puhelimessa käyttöön Älä häiritse -tila, jotta puhelut ja ilmoitukset eivät keskeytä äänitystä tai tallennu siihen.",
     tipOk: "Selvä",

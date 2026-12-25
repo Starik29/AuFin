@@ -22,6 +22,7 @@ import {
   MAX_RECORDING_SECONDS,
   SEGMENT_MAX_SECONDS,
   SEGMENT_MIN_SECONDS,
+  SEGMENT_SHORT_PAUSE_SECONDS,
 } from "@/lib/config";
 import { blockedMessage, type TranslationStatus } from "@/lib/status";
 import { getSupabase } from "@/lib/supabase/client";
@@ -32,6 +33,7 @@ import { FontSettings } from "./font-settings";
 import { LanguageSwitcher } from "./language-switcher";
 import AccountMenu from "./account-menu";
 import Feedback from "./feedback";
+import { useFollowScroll } from "./use-follow-scroll";
 import { DEFAULT_TARGET, findLanguage, TARGET_LANGUAGES, type TargetCode } from "@/lib/languages";
 
 type Message = {
@@ -180,10 +182,23 @@ function Welcome() {
   );
 }
 
-/** Тишина: средняя громкость ниже порога столько миллисекунд подряд. */
-const SILENCE_RMS = 0.015;
-const SILENCE_MS = 450;
+/**
+ * Пауза: громкость заметно ниже средней громкости речи столько миллисекунд подряд.
+ * Порог относительный: с постоянным порогом тихая речь считалась бы паузой, а в шумном
+ * месте пауза не находилась бы никогда, и части резались бы посреди слова.
+ */
+const PAUSE_LEVEL = 0.35;
+const PAUSE_MIN_RMS = 0.002;
+const PAUSE_MS = 450;
+const SHORT_PAUSE_MS = 200;
 const MONITOR_MS = 100;
+/** Средняя громкость считается примерно за последние 5 секунд. */
+const LEVEL_SMOOTHING = MONITOR_MS / 5000;
+
+/** Сколько последних символов оригинала отправлять для связности перевода. */
+const CONTEXT_CHARS = 800;
+/** Сколько раз повторить часть, если сервер ответил «слишком часто». */
+const RATE_LIMIT_RETRIES = 2;
 
 type PartResult =
   | { kind: "ok"; finnish: string; translation: string; error?: string; status?: TranslationStatus }
@@ -204,7 +219,8 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [status, setStatus] = useState<TranslationStatus | null>(null);
 
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLElement | null>(null);
+  const lastTranslationRef = useRef<HTMLParagraphElement | null>(null);
   const messagesRef = useRef<Message[]>([]);
 
   // Состояние текущей записи (не вызывает перерисовку).
@@ -220,6 +236,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     startedAt: 0,
     segmentStartedAt: 0,
     silenceMs: 0,
+    level: 0,
     stopping: false,
     aborted: false,
     inFlight: 0,
@@ -253,8 +270,9 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
   useEffect(() => {
     messagesRef.current = messages;
     sessionStorage.setItem(CHAT_KEY, JSON.stringify(messages));
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  const followText = useFollowScroll(listRef, lastTranslationRef, messages.at(-1)?.id, messages);
 
   // Остаток минут: загружаем при входе.
   useEffect(() => {
@@ -306,7 +324,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       const r = rec.current;
       const current = messagesRef.current.find((m) => m.id === r.messageId);
       const earlier = messagesRef.current.filter((m) => m.id !== r.messageId).slice(-3).map((m) => m.finnish);
-      const context = [...earlier, (current?.finnish ?? "").slice(-1500)].filter(Boolean);
+      const context = [[...earlier, current?.finnish].filter(Boolean).join("\n").slice(-CONTEXT_CHARS)].filter(Boolean);
 
       const form = new FormData();
       form.append("audio", blob);
@@ -316,7 +334,13 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       form.append("translate", r.translate ? "1" : "0");
       form.append("target", r.target);
       try {
-        const res = await fetch("/api/translate", { method: "POST", body: form });
+        let res = await fetch("/api/translate", { method: "POST", body: form });
+        // Накопилась очередь и сработал лимит частоты: ждём и повторяем, чтобы не потерять текст.
+        for (let i = 0; res.status === 429 && i < RATE_LIMIT_RETRIES; i++) {
+          const wait = Math.min(Number(res.headers.get("Retry-After")) || 5, 60);
+          await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+          res = await fetch("/api/translate", { method: "POST", body: form });
+        }
         if (res.status === 401) {
           onLogout();
           return { kind: "stop", message: currentT().api.sign_in };
@@ -515,10 +539,13 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       let sum = 0;
       for (const v of data) sum += v * v;
       const rms = Math.sqrt(sum / data.length);
-      r.silenceMs = rms < SILENCE_RMS ? r.silenceMs + MONITOR_MS : 0;
+      r.level += (rms - r.level) * LEVEL_SMOOTHING;
+      const quiet = rms < Math.max(PAUSE_MIN_RMS, r.level * PAUSE_LEVEL);
+      r.silenceMs = quiet ? r.silenceMs + MONITOR_MS : 0;
     }
     const segment = (now - r.segmentStartedAt) / 1000;
-    if ((segment >= SEGMENT_MIN_SECONDS && r.silenceMs >= SILENCE_MS) || segment >= SEGMENT_MAX_SECONDS) {
+    const pauseMs = segment >= SEGMENT_SHORT_PAUSE_SECONDS ? SHORT_PAUSE_MS : PAUSE_MS;
+    if ((segment >= SEGMENT_MIN_SECONDS && r.silenceMs >= pauseMs) || segment >= SEGMENT_MAX_SECONDS) {
       cutSegment();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -577,6 +604,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       recordingId: crypto.randomUUID(),
       messageId: id,
       startedAt: Date.now(),
+      level: 0,
       stopping: false,
       aborted: false,
       inFlight: 0,
@@ -587,6 +615,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       target: language.code,
     };
     startSegment();
+    followText();
     setSeconds(0);
     setPhase("recording");
     rec.current.monitor = setInterval(monitorTick, MONITOR_MS);
@@ -717,7 +746,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         </div>
       )}
 
-      <main className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+      <main ref={listRef} className="flex-1 space-y-3 overflow-y-auto px-4 py-4 [overflow-anchor:none]">
         {messages.length === 0 && (
           <p className="mt-16 text-center text-zinc-500">
             {t.chat.emptySpeak}
@@ -727,7 +756,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
             <span className="text-sm">{t.chat.emptyLimits}</span>
           </p>
         )}
-        {messages.map((m) => (
+        {messages.map((m, i) => (
           <article key={m.id} className="rounded-2xl bg-zinc-100 p-4 dark:bg-zinc-900">
             <div className="mb-2 flex items-center justify-between text-xs text-zinc-500">
               <span>{m.time}</span>
@@ -748,6 +777,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
             )}
             {m.translation && (
               <p
+                ref={i === messages.length - 1 ? lastTranslationRef : undefined}
                 style={textStyle(fonts.translation)}
                 className={`break-words text-zinc-900 dark:text-zinc-100 ${showsFinnish(m, settings) ? "mt-2" : ""}`}
               >
@@ -769,7 +799,6 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
             {!m.pending && m.error && <p className="mt-2 text-sm text-red-600">{m.error}</p>}
           </article>
         ))}
-        <div ref={bottomRef} />
       </main>
 
       <footer className="flex flex-col items-center gap-2 border-t border-zinc-200 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 dark:border-zinc-800">
