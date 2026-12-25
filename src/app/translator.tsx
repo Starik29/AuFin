@@ -880,7 +880,10 @@ function SettingsDialog({
           <h2 id="settings-title" className="text-lg font-semibold">
             {t.settings.title}
           </h2>
-          <button onClick={onClose} className="rounded-lg px-2 py-1 text-sm text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800">
+          <button
+            onClick={onClose}
+            className="rounded-full bg-violet-200 px-4 py-1.5 text-sm font-medium text-violet-900 transition hover:bg-violet-300 dark:bg-violet-300 dark:hover:bg-violet-200"
+          >
             {t.settings.done}
           </button>
         </div>
