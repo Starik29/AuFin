@@ -18,7 +18,7 @@ export const fi: Dictionary = {
     admin: "Hallinta",
     buySoon: "Paketteja ja passeja voi pian ostaa.",
     offlineBanner: "Ei internetyhteyttä. Äänitys ja käännös eivät ole käytettävissä, keskustelu on tallessa.",
-    emptySpeak: "Napauta mikrofonia ja puhu alkuperäiskielellä.",
+    emptySpeak: "Napauta mikrofonia ja puhu.",
     emptyLive: "Käännös ilmestyy äänityksen edetessä.",
     emptyLimits: "Äänitys enintään 30 minuuttia. Jokaisesta alkaneesta minuutista veloitetaan 1 minuutti.",
     translatingMore: "Käännän seuraavaa osaa…",
