@@ -81,7 +81,7 @@ function showsFinnish(m: Message, settings: Settings): boolean {
 
 function messageToText(m: Message, settings: Settings): string {
   const lines: string[] = [];
-  if (showsFinnish(m, settings)) lines.push(`FI: ${m.finnish}`);
+  if (showsFinnish(m, settings)) lines.push(m.finnish);
   if (m.translation || m.error) lines.push(`${m.lang ?? "RU"}: ${m.translation || m.error}`);
   return lines.join("\n");
 }
@@ -708,7 +708,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
           <h1 className="text-lg font-semibold">
             AuFin{" "}
             <span className="hidden font-normal text-zinc-500 sm:inline">
-              {settings.translate ? `FI → ${findLanguage(settings.target).short}` : "FI"}
+              {settings.translate && `→ ${findLanguage(settings.target).short}`}
             </span>
           </h1>
           <div className="flex min-w-0 items-center gap-1 text-sm">
@@ -776,7 +776,6 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
                 style={textStyle(fonts.original)}
                 className={`break-words ${m.translation ? "text-zinc-600 dark:text-zinc-400" : "text-zinc-900 dark:text-zinc-100"}`}
               >
-                <span className="mr-1 text-xs font-semibold text-zinc-500">FI</span>
                 {m.finnish}
               </p>
             )}
