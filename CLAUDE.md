@@ -90,4 +90,8 @@
   Helsinki time used by helsinki_day_start()), transfer of manager rights.
   All via SECURITY DEFINER rpc admin_* guarded by _require_manager(). The first
   manager is set by hand in SQL (email not stored in the repo).
+- User feedback: button "Отзыв" in the chat strip (src/app/feedback.tsx) -> rpc
+  submit_feedback (max 2000 chars, 10 per 24 h per account) -> table feedback.
+  Only the manager reads it, in /admin (admin_feedback, admin_feedback_set_read).
+  No notification is sent for a new one.
 - Build order: 1) accounts + DB, 2) trial limit + usage tracking, 3) Stripe.
