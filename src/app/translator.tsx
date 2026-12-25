@@ -705,9 +705,9 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       <Feedback open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
       <header className="border-b border-zinc-200 px-4 pb-1.5 pt-3 dark:border-zinc-800">
         <div className="flex items-center justify-between gap-3">
-          <h1 className="text-lg font-semibold">
+          <h1 className="shrink-0 whitespace-nowrap text-lg font-semibold">
             AuFin{" "}
-            <span className="hidden font-normal text-zinc-500 sm:inline">
+            <span className="font-normal text-zinc-500">
               {settings.translate && `→ ${findLanguage(settings.target).short}`}
             </span>
           </h1>
