@@ -23,13 +23,14 @@ import {
   SEGMENT_MAX_SECONDS,
   SEGMENT_MIN_SECONDS,
 } from "@/lib/config";
-import { balanceLabel, blockedMessage, minutesLeft, type TranslationStatus } from "@/lib/status";
+import { blockedMessage, type TranslationStatus } from "@/lib/status";
 import { getSupabase } from "@/lib/supabase/client";
 import { supabaseConfigured } from "@/lib/supabase/env";
 import type { ApiErrorCode } from "@/lib/i18n";
 import { currentT, FONTS, useT, useUiSettings, type FontChoice } from "@/lib/ui-settings";
 import { FontSettings } from "./font-settings";
 import { LanguageSwitcher } from "./language-switcher";
+import AccountMenu from "./account-menu";
 import Feedback from "./feedback";
 import { DEFAULT_TARGET, findLanguage, TARGET_LANGUAGES, type TargetCode } from "@/lib/languages";
 
@@ -200,6 +201,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
   const [showTip, setShowTip] = useState(false);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [status, setStatus] = useState<TranslationStatus | null>(null);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -664,13 +666,6 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     setMessages([]);
   }
 
-  const left = minutesLeft(status);
-  // Если есть только суточные минуты, их остаток уже показан в минутах.
-  const onlyDaily =
-    (status?.daily_free_units ?? 0) > 0 &&
-    !(status?.trial_remaining ?? 0) &&
-    !(status?.pack_balance ?? 0) &&
-    !(status?.pass_until && new Date(status.pass_until) > new Date());
   const busy = phase !== "idle";
 
   return (
@@ -678,53 +673,34 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       {settingsOpen && (
         <SettingsDialog settings={settings} onChange={changeSettings} onClose={() => setSettingsOpen(false)} />
       )}
-      <header className="flex flex-wrap items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+      <Feedback open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
+      <header className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
         <h1 className="text-lg font-semibold">
           AuFin{" "}
           <span className="hidden font-normal text-zinc-500 sm:inline">
             {settings.translate ? `FI → ${findLanguage(settings.target).short}` : "FI"}
           </span>
         </h1>
-        <div className="flex flex-wrap gap-1 whitespace-nowrap text-sm">
-          <button onClick={copyAll} disabled={!messages.length} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
-            {t.chat.copy}
-          </button>
-          <button onClick={clearChat} disabled={!messages.length || busy} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
-            {t.chat.clear}
-          </button>
-          <button
-            onClick={() => setSettingsOpen(true)}
-            disabled={busy}
-            aria-label={t.chat.settings}
-            title={t.chat.settings}
-            className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800"
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" />
-              <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
-            </svg>
-          </button>
-          <button onClick={onLogout} disabled={busy} className="rounded-lg px-2 py-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800" title={t.chat.logout}>
-            {t.chat.logout}
-          </button>
+        <div className="flex min-w-0 items-center gap-1 whitespace-nowrap text-sm">
+          <div className="flex min-w-0 flex-wrap justify-end gap-1">
+            <button onClick={copyAll} disabled={!messages.length} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
+              {t.chat.copy}
+            </button>
+            <button onClick={clearChat} disabled={!messages.length || busy} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
+              {t.chat.clear}
+            </button>
+          </div>
+          <AccountMenu
+            email={email}
+            status={status}
+            onStatus={setStatus}
+            busy={busy}
+            onSettings={() => setSettingsOpen(true)}
+            onFeedback={() => setFeedbackOpen(true)}
+            onLogout={onLogout}
+          />
         </div>
       </header>
-
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-zinc-200 px-4 py-1.5 text-xs text-zinc-500 dark:border-zinc-800">
-        <span className="flex min-w-0 items-center gap-2">
-          {status?.is_manager && (
-            <Link href="/admin" className="shrink-0 rounded-md bg-zinc-900 px-2 py-0.5 font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
-              {t.chat.admin}
-            </Link>
-          )}
-          <span className="truncate" title={email}>{email}</span>
-          <Feedback disabled={busy} />
-        </span>
-        <span>
-          {balanceLabel(status, t)}
-          {left !== null && left > 0 && !onlyDaily && <span className="ml-1">{t.chat.approxMinutes(left)}</span>}
-        </span>
-      </div>
 
       {blocked && phase === "idle" && (
         <div role="alert" className="bg-zinc-100 px-4 py-3 text-center text-sm text-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">

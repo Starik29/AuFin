@@ -16,7 +16,6 @@ export const en: Dictionary = {
     settings: "Settings",
     logout: "Log out",
     admin: "Manage",
-    approxMinutes: (n) => `(≈${n} min)`,
     buySoon: "Packs and passes will be available to buy soon.",
     offlineBanner: "No internet connection. Recording and translation are unavailable; your chat is saved.",
     emptySpeak: "Tap the microphone and speak in the original language.",
@@ -52,6 +51,17 @@ export const en: Dictionary = {
     micLost: "The microphone was disconnected. Translating what was recorded.",
     hidden:
       "Recording stopped: the app was minimised or the screen was locked. Translating what was recorded.",
+  },
+  account: {
+    title: "Account",
+    minutesLeft: "Minutes left",
+    daily: "Today",
+    trial: "Free",
+    pack: "Pack",
+    pass: (until) => `Pass, today (until ${until})`,
+    leftOf: (left, total) => `${left} of ${total}`,
+    left: (left) => `${left}`,
+    none: "No minutes left",
   },
   feedback: {
     title: "Feedback",
@@ -96,11 +106,6 @@ export const en: Dictionary = {
     passDailyLimit: "You have reached your pass's daily limit. You'll get new translations after the daily reset.",
     unavailable: "Translations are unavailable",
     unlimited: "Unlimited",
-    today: (left, total) => `Left today: ${left} of ${total} min`,
-    trial: (n) => `Free: ${n}`,
-    pass: (until, used, cap) => `Pass until ${until}, today ${used}/${cap}`,
-    pack: (n) => `In pack: ${n}`,
-    none: "No translations left",
   },
   auth: {
     email: "Email",

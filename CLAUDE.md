@@ -21,7 +21,7 @@
 - The owner speaks Russian: reply in Russian, in plain language.
 
 ## Decisions (MVP)
-- Direction: Finnish speech -> target language chosen in Settings (gear icon in
+- Direction: Finnish speech -> target language chosen in Settings (account menu in
   the chat header; default Russian; list in src/lib/languages.ts). Settings are
   per device (localStorage "aufin.settings"): translation on/off (off = Finnish
   text only, no Claude call, same price), show Finnish text, target language.
@@ -36,6 +36,10 @@
 - Fonts: family and size set separately for original text, translation and
   interface (src/lib/ui-settings.ts, localStorage "aufin.ui"; font files via
   next/font in src/app/fonts.ts).
+- Account menu (src/app/account-menu.tsx): round pastel avatar in the chat header
+  with minutes left "X из Y", settings, feedback, sign-out and, for the manager,
+  "Управление". Items are disabled while recording. Trial and pack totals =
+  balance + the user's own usage_events of that source (no total is stored).
 - Accounts: open sign-up for anyone (Supabase Auth, email + password, email
   confirmation required). Pages: /signup, /login, /forgot-password,
   /reset-password; email links land on /auth/confirm (token_hash or PKCE code).
@@ -103,13 +107,13 @@
   Grant: `select public.grant_daily_minutes('email', 200, 'note');` (0 = off).
   When used up: reason daily_free_limit. Given to the owner's two test accounts.
 - Manager (one account, profiles.is_manager, unique): page /admin (link
-  "Управление" in the chat strip). Statistics, account editing (daily/one-off
+  "Управление" in the account menu). Statistics, account editing (daily/one-off
   minutes, pack, pass days, unlimited, block, note), global settings in
   app_settings (trial for new accounts, pass daily cap, daily_reset_hour in
   Helsinki time used by helsinki_day_start()), transfer of manager rights.
   All via SECURITY DEFINER rpc admin_* guarded by _require_manager(). The first
   manager is set by hand in SQL (email not stored in the repo).
-- User feedback: button "Отзыв" in the chat strip (src/app/feedback.tsx) -> rpc
+- User feedback: item "Отзыв" in the account menu (src/app/feedback.tsx) -> rpc
   submit_feedback (max 2000 chars, 10 per 24 h per account) -> table feedback.
   Only the manager reads it, in /admin (admin_feedback, admin_feedback_set_read).
   No notification is sent for a new one.

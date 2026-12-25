@@ -14,24 +14,10 @@ function errorText(message: string, t: Dictionary): string {
   return t.feedback.errorOther;
 }
 
-/** Кнопка «Отзыв» и окно с формой. Черновик остаётся, если окно закрыли не отправив. */
-export default function Feedback({ disabled }: { disabled?: boolean }) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
+/** Окно отзыва. Черновик остаётся, если окно закрыли не отправив. */
+export default function Feedback({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [draft, setDraft] = useState("");
-
-  return (
-    <>
-      <button
-        onClick={() => setOpen(true)}
-        disabled={disabled}
-        className="shrink-0 rounded-md px-1.5 py-0.5 underline underline-offset-2 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800"
-      >
-        {t.feedback.title}
-      </button>
-      {open && <FeedbackDialog draft={draft} onDraft={setDraft} onClose={() => setOpen(false)} />}
-    </>
-  );
+  return open ? <FeedbackDialog draft={draft} onDraft={setDraft} onClose={onClose} /> : null;
 }
 
 function FeedbackDialog({
