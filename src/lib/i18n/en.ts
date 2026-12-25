@@ -4,7 +4,7 @@ export const en: Dictionary = {
   locale: "en-GB",
   interfaceLanguage: "Interface language",
   welcome: {
-    lead: "Say a phrase in the original language and get the text with a translation.",
+    lead: "Say a phrase and get the text with a translation.",
     free: "10 free minutes after you sign up.",
     signup: "Sign up",
     login: "Log in",
