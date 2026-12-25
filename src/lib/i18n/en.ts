@@ -36,7 +36,6 @@ export const en: Dictionary = {
     start: "Start recording",
     stop: "Stop recording",
     copiedAll: "Chat copied",
-    copied: "Copied",
     copyFailed: "Couldn't copy",
     clearConfirm: "Clear the chat? The translations will be deleted.",
     maxReached: "Maximum recording length reached: 30 minutes.",

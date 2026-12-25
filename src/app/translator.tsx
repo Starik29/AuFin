@@ -686,10 +686,6 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     flash((await copyText(chatToText(messages, settings))) ? currentT().chat.copiedAll : currentT().chat.copyFailed);
   }
 
-  async function copyOne(m: Message) {
-    flash((await copyText(messageToText(m, settings))) ? currentT().chat.copied : currentT().chat.copyFailed);
-  }
-
   function clearChat() {
     if (messages.length && !confirm(currentT().chat.clearConfirm)) return;
     setMessages([]);
@@ -763,14 +759,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         )}
         {messages.map((m, i) => (
           <article key={m.id} className="rounded-2xl bg-zinc-100 p-4 dark:bg-zinc-900">
-            <div className="mb-2 flex items-center justify-between text-xs text-zinc-500">
-              <span>{m.time}</span>
-              {!m.pending && (
-                <button onClick={() => copyOne(m)} className="rounded px-2 py-0.5 hover:bg-zinc-200 dark:hover:bg-zinc-800">
-                  {t.chat.copy}
-                </button>
-              )}
-            </div>
+            <p className="mb-2 text-xs text-zinc-500">{m.time}</p>
             {showsFinnish(m, settings) && (
               <p
                 style={textStyle(fonts.original)}
