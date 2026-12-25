@@ -44,7 +44,8 @@
 - /api/translate: requires a signed-in user. Each call is one part of a
   recording (recording_id). It first takes the user's slot with
   begin_translation (one request at a time, waits up to 25 s; 429 busy /
-  rate_limited) and frees it with end_translation in `finally`. Then it calls
+  rate_limited) and frees it with end_translation(token) in `finally`; the
+  slot token stays on the server, so a user can't free the slot directly. Then it calls
   recording_precheck before work (402 when
   out of credits, 413 when over 30 min) and consume_recording_chunk after a
   successful part (silence is billed too). No service-role key is used.
@@ -114,7 +115,7 @@
   No notification is sent for a new one.
 - Build order: 1) accounts + DB, 2) trial limit + usage tracking, 3) Stripe.
 
-## Abuse limits (migration 20261225010000_abuse_limits.sql)
+## Abuse limits (migrations 20261225010000_abuse_limits.sql, 20261225020000_slot_token.sql)
 - Free trial (app_settings.trial_units_new) is granted once per normalized
   mailbox (lowercase, no "+tag", Gmail dots ignored, googlemail = gmail), on
   email confirmation, and never to domains in public.blocked_email_domains
@@ -122,8 +123,8 @@
   (public.trial_claims); it survives account deletion. handle_new_user creates
   the profile with trial_remaining = 0; grant_trial adds the trial on confirm.
   Promo grants (grant_free_minutes, admin_update_user) are not affected.
-- One /api/translate request in flight per user (profiles.busy_until, 90 s
-  safety timeout) and max 12 requests per minute (table translation_attempts,
+- One /api/translate request in flight per user (table translation_slots,
+  no browser access; 90 s safety timeout) and max 12 requests per minute (table translation_attempts,
   kept 1 day). Admins skip both. Closes the race where parallel requests all
   passed recording_precheck before the first one was charged.
 - Sign-up rate per IP is Supabase's built-in limit (Authentication -> Rate Limits).

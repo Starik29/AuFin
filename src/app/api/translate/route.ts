@@ -83,12 +83,15 @@ export async function POST(request: Request) {
   // параллельные запросы проходили проверку баланса до того, как первый из них
   // списал перевод, и один оставшийся перевод можно было потратить много раз.
   const slot = await acquireSlot(supabase);
-  if (slot) return slot;
+  if (slot instanceof Response) return slot;
   try {
     return await processPart(supabase, form, audio, recordingId, clientSeconds);
   } finally {
-    const { error } = await supabase.rpc("end_translation");
-    if (error) console.error("end_translation failed", error);
+    // У администратора слота нет (token = null).
+    if (slot.token) {
+      const { error } = await supabase.rpc("end_translation", { p_token: slot.token });
+      if (error) console.error("end_translation failed", error);
+    }
   }
 }
 
@@ -98,8 +101,11 @@ type Supabase = Awaited<ReturnType<typeof createSupabaseServer>>;
 const SLOT_WAIT_MS = 25_000;
 const SLOT_POLL_MS = 1_000;
 
-/** Занимает слот пользователя. Возвращает ответ с ошибкой или null, если слот получен. */
-async function acquireSlot(supabase: Supabase): Promise<Response | null> {
+/**
+ * Занимает слот пользователя. Возвращает ответ с ошибкой или токен слота.
+ * Токен знает только сервер: освободить слот можно только с ним.
+ */
+async function acquireSlot(supabase: Supabase): Promise<Response | { token: string | null }> {
   const deadline = Date.now() + SLOT_WAIT_MS;
   for (;;) {
     const { data, error } = await supabase.rpc("begin_translation");
@@ -107,7 +113,7 @@ async function acquireSlot(supabase: Supabase): Promise<Response | null> {
       console.error("begin_translation failed", error);
       return fail(500, "balance_failed");
     }
-    if (data?.allowed) return null;
+    if (data?.allowed) return { token: typeof data.token === "string" ? data.token : null };
     if (data?.reason === "rate_limited") {
       const response = fail(429, "rate_limited");
       response.headers.set("Retry-After", String(data.retry_after ?? 60));
