@@ -3,23 +3,34 @@ import OpenAI, { toFile } from "openai";
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { supabaseConfigured } from "@/lib/supabase/env";
 import { MAX_AUDIO_BYTES } from "@/lib/config";
+import { DICTIONARIES, type ApiErrorCode } from "@/lib/i18n";
+import { findLanguage } from "@/lib/languages";
 
 export const maxDuration = 60;
 
 const TRANSCRIBE_MODEL = process.env.OPENAI_TRANSCRIBE_MODEL || "gpt-transcribe";
 const TRANSLATE_MODEL = "claude-opus-5-5";
 
-const SYSTEM_PROMPT = `You are a professional Finnish-to-Russian interpreter.
+function systemPrompt(language: string): string {
+  return `You are a professional Finnish-to-${language} interpreter.
 You receive a transcript of spoken Finnish (it may contain colloquial speech, filler words or recognition errors).
-Translate it into natural, fluent Russian that preserves the meaning, tone and register of the speaker.
+Translate it into natural, fluent ${language} that preserves the meaning, tone and register of the speaker.
 If a word was clearly misrecognised, translate what the speaker most likely meant.
 Earlier lines of the same conversation may be given for context: use them only to keep names, terms and references consistent, and do not translate them again.
-Reply with the Russian translation only: no notes, no quotes, no transliteration.`;
+Reply with the ${language} translation only: no notes, no quotes, no transliteration.`;
+}
 
-type ErrorBody = { error: string };
+/** code — для приложения (текст на языке интерфейса), error — запасной текст. */
+function apiError(code: ApiErrorCode) {
+  return { code, error: DICTIONARIES.ru.api[code] };
+}
 
-function fail(status: number, error: string) {
-  return Response.json({ error } satisfies ErrorBody, { status });
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Для оценки длительности по размеру: запись идёт с битрейтом ~32 кбит/с. */
+const BYTES_PER_SECOND_ESTIMATE = 6000;
+
+function fail(status: number, code: ApiErrorCode) {
+  return Response.json(apiError(code), { status });
 }
 
 function extensionFor(mime: string): string {
@@ -34,38 +45,111 @@ function extensionFor(mime: string): string {
 
 export async function POST(request: Request) {
   if (!supabaseConfigured) {
-    return fail(500, "Не настроено подключение к Supabase.");
+    return fail(500, "supabase_missing");
   }
   const supabase = await createSupabaseServer();
   const { data: claims } = await supabase.auth.getClaims();
   if (!claims?.claims?.sub) {
-    return fail(401, "Войдите в аккаунт.");
+    return fail(401, "sign_in");
   }
 
   if (!process.env.OPENAI_API_KEY) {
-    return fail(500, "Не задан ключ OPENAI_API_KEY в настройках Vercel.");
-  }
-  if (!process.env.ANTHROPIC_API_KEY) {
-    return fail(500, "Не задан ключ ANTHROPIC_API_KEY в настройках Vercel.");
+    return fail(500, "openai_key_missing");
   }
 
   let form: FormData;
   try {
     form = await request.formData();
   } catch {
-    return fail(400, "Не удалось прочитать запрос.");
+    return fail(400, "bad_request");
   }
 
   const audio = form.get("audio");
   if (!(audio instanceof Blob) || audio.size === 0) {
-    return fail(400, "Аудио не получено.");
+    return fail(400, "no_audio");
   }
   if (audio.size > MAX_AUDIO_BYTES) {
-    return fail(413, "Запись слишком большая.");
+    return fail(413, "audio_too_big");
   }
 
+  // Часть какой записи это: длинная запись приходит несколькими частями с одним id.
+  const rawRecordingId = form.get("recording_id");
+  const recordingId =
+    typeof rawRecordingId === "string" && UUID_RE.test(rawRecordingId) ? rawRecordingId : crypto.randomUUID();
   const rawSeconds = Number(form.get("seconds"));
-  const audioSeconds = Number.isFinite(rawSeconds) && rawSeconds > 0 ? Math.round(rawSeconds) : null;
+  const clientSeconds = Number.isFinite(rawSeconds) && rawSeconds > 0 ? rawSeconds : 0;
+
+  // Один запрос за раз на пользователя и не больше 12 в минуту. Без этого
+  // параллельные запросы проходили проверку баланса до того, как первый из них
+  // списал перевод, и один оставшийся перевод можно было потратить много раз.
+  const slot = await acquireSlot(supabase);
+  if (slot) return slot;
+  try {
+    return await processPart(supabase, form, audio, recordingId, clientSeconds);
+  } finally {
+    const { error } = await supabase.rpc("end_translation");
+    if (error) console.error("end_translation failed", error);
+  }
+}
+
+type Supabase = Awaited<ReturnType<typeof createSupabaseServer>>;
+
+/** Сколько ждать, пока закончится предыдущая часть того же пользователя. */
+const SLOT_WAIT_MS = 25_000;
+const SLOT_POLL_MS = 1_000;
+
+/** Занимает слот пользователя. Возвращает ответ с ошибкой или null, если слот получен. */
+async function acquireSlot(supabase: Supabase): Promise<Response | null> {
+  const deadline = Date.now() + SLOT_WAIT_MS;
+  for (;;) {
+    const { data, error } = await supabase.rpc("begin_translation");
+    if (error) {
+      console.error("begin_translation failed", error);
+      return fail(500, "balance_failed");
+    }
+    if (data?.allowed) return null;
+    if (data?.reason === "rate_limited") {
+      const response = fail(429, "rate_limited");
+      response.headers.set("Retry-After", String(data.retry_after ?? 60));
+      return response;
+    }
+    if (data?.reason !== "busy" || Date.now() + SLOT_POLL_MS > deadline) {
+      return fail(429, "busy");
+    }
+    await new Promise((resolve) => setTimeout(resolve, SLOT_POLL_MS));
+  }
+}
+
+async function processPart(
+  supabase: Supabase,
+  form: FormData,
+  audio: Blob,
+  recordingId: string,
+  clientSeconds: number,
+): Promise<Response> {
+  // Хватает ли переводов на эту часть и не превышены ли 30 минут.
+  const { data: precheck, error: precheckError } = await supabase.rpc("recording_precheck", {
+    p_recording_id: recordingId,
+    p_seconds: clientSeconds,
+  });
+  if (precheckError) {
+    console.error("recording_precheck failed", precheckError);
+    return fail(500, "balance_failed");
+  }
+  if (!precheck?.allowed) {
+    const { data: status } = await supabase.rpc("translation_status");
+    if (precheck?.reason === "too_long") {
+      return Response.json({ error: "too_long", status }, { status: 413 });
+    }
+    return Response.json({ error: "no_credits", reason: status?.reason ?? precheck?.reason, status }, { status: 402 });
+  }
+
+  // Настройки пользователя: нужен ли перевод и на какой язык.
+  const wantTranslation = form.get("translate") !== "0";
+  const language = findLanguage(String(form.get("target") ?? ""));
+  if (wantTranslation && !process.env.ANTHROPIC_API_KEY) {
+    return fail(500, "anthropic_key_missing");
+  }
 
   let context: string[] = [];
   const rawContext = form.get("context");
@@ -80,44 +164,9 @@ export async function POST(request: Request) {
     }
   }
 
-  // Есть ли переводы, не идёт ли уже другой перевод и не слишком ли часто.
-  // При успехе занимает "слот" пользователя до конца запроса.
-  const { data: status, error: statusError } = await supabase.rpc("begin_translation");
-  if (statusError) {
-    console.error("begin_translation failed", statusError);
-    return fail(500, "Не удалось проверить баланс переводов.");
-  }
-  if (!status?.allowed) {
-    const reason: string = status?.reason ?? "no_credits";
-    if (reason === "busy") {
-      return fail(429, "Предыдущий перевод ещё не закончен. Подождите немного.");
-    }
-    if (reason === "rate_limited") {
-      const seconds: number = status?.retry_after ?? 60;
-      const wait = seconds < 3600 ? `${Math.ceil(seconds / 60)} мин.` : `${Math.ceil(seconds / 3600)} ч.`;
-      const response = fail(429, `Слишком много запросов. Попробуйте через ${wait}`);
-      response.headers.set("Retry-After", String(status?.retry_after ?? 60));
-      return response;
-    }
-    return Response.json({ error: "no_credits", reason, status }, { status: 402 });
-  }
-
-  try {
-    return await translate(supabase, audio, audioSeconds, context);
-  } finally {
-    const { error } = await supabase.rpc("end_translation");
-    if (error) console.error("end_translation failed", error);
-  }
-}
-
-async function translate(
-  supabase: Awaited<ReturnType<typeof createSupabaseServer>>,
-  audio: Blob,
-  audioSeconds: number | null,
-  context: string[],
-): Promise<Response> {
   // 1. Распознавание финской речи
   let finnish: string;
+  let audioSeconds: number;
   try {
     const openai = new OpenAI();
     const file = await toFile(audio, `audio.${extensionFor(audio.type)}`, {
@@ -129,23 +178,40 @@ async function translate(
       ...(TRANSCRIBE_MODEL === "gpt-transcribe" ? { languages: ["fi"] } : { language: "fi" }),
     });
     finnish = transcription.text.trim();
+    // Длительность берём у OpenAI; если её нет, оцениваем по размеру файла
+    // (не меньше, чем сообщил телефон).
+    audioSeconds =
+      transcription.usage?.type === "duration"
+        ? transcription.usage.seconds
+        : Math.max(clientSeconds, audio.size / BYTES_PER_SECOND_ESTIMATE);
   } catch (error) {
     console.error("Transcription failed", error);
     if (error instanceof OpenAI.AuthenticationError) {
-      return fail(502, "OpenAI не принял ключ. Проверьте OPENAI_API_KEY.");
+      return fail(502, "openai_key_rejected");
     }
     if (error instanceof OpenAI.RateLimitError) {
-      return fail(502, "OpenAI: превышен лимит или закончился баланс.");
+      return fail(502, "openai_limit");
     }
-    return fail(502, "Не удалось распознать речь.");
+    return fail(502, "transcribe_failed");
   }
 
-  if (!finnish) {
-    return Response.json({ finnish: "", russian: "" });
+  // Время записи учитывается, даже если в этой части была тишина.
+  async function charge() {
+    const { error } = await supabase.rpc("consume_recording_chunk", {
+      p_recording_id: recordingId,
+      p_seconds: audioSeconds,
+    });
+    if (error) console.error("consume_recording_chunk failed", error);
+    const { data } = await supabase.rpc("translation_status");
+    return data;
   }
 
-  // 2. Перевод на русский
-  let russian: string;
+  if (!finnish || !wantTranslation) {
+    return Response.json({ finnish, translation: "", status: await charge() });
+  }
+
+  // 2. Перевод на выбранный язык
+  let translation: string;
   try {
     const anthropic = new Anthropic();
     const contextBlock = context.length
@@ -157,35 +223,30 @@ async function translate(
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
       output_config: { effort: "low" },
-      system: SYSTEM_PROMPT,
+      system: systemPrompt(language.english),
       messages: [
         {
           role: "user",
-          content: `${contextBlock}Translate this Finnish transcript into Russian:\n<transcript>\n${finnish}\n</transcript>`,
+          content: `${contextBlock}Translate this Finnish transcript into ${language.english}:\n<transcript>\n${finnish}\n</transcript>`,
         },
       ],
     });
     if (response.stop_reason === "refusal") {
-      return Response.json({ finnish, russian: "", error: "Модель отказалась переводить этот текст." });
+      return Response.json({ finnish, translation: "", ...apiError("translate_refused") });
     }
-    russian = response.content
+    translation = response.content
       .flatMap((block) => (block.type === "text" ? [block.text] : []))
       .join("")
       .trim();
   } catch (error) {
     console.error("Translation failed", error);
     if (error instanceof Anthropic.AuthenticationError) {
-      return Response.json({ finnish, russian: "", error: "Anthropic не принял ключ. Проверьте ANTHROPIC_API_KEY." });
+      return Response.json({ finnish, translation: "", ...apiError("anthropic_key_rejected") });
     }
-    return Response.json({ finnish, russian: "", error: "Не удалось перевести текст." });
+    return Response.json({ finnish, translation: "", ...apiError("translate_failed") });
   }
 
-  // Перевод получен: списываем его и возвращаем новый баланс.
-  if (russian) {
-    const { error: consumeError } = await supabase.rpc("consume_translation", { p_audio_seconds: audioSeconds });
-    if (consumeError) console.error("consume_translation failed", consumeError);
-  }
-  const { data: newStatus } = await supabase.rpc("translation_status");
-
-  return Response.json({ finnish, russian, status: newStatus });
+  // Перевод получен: учитываем время этой части и возвращаем новый баланс.
+  const newStatus = translation ? await charge() : (await supabase.rpc("translation_status")).data;
+  return Response.json({ finnish, translation, status: newStatus });
 }

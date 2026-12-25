@@ -21,18 +21,40 @@
 - The owner speaks Russian: reply in Russian, in plain language.
 
 ## Decisions (MVP)
-- Direction: Finnish -> Russian only.
+- Direction: Finnish speech -> target language chosen in Settings (gear icon in
+  the chat header; default Russian; list in src/lib/languages.ts). Settings are
+  per device (localStorage "aufin.settings"): translation on/off (off = Finnish
+  text only, no Claude call, same price), show Finnish text, target language.
+  /api/translate takes form fields `translate` ("0"/"1") and `target` (code) and
+  returns { finnish, translation, status }.
+- User-visible texts never say "финский": use "оригинал / оригинальный" (in every
+  interface language). Recognition itself is still Finnish only.
+- Interface language: ru (default), en, uk, fi. Texts live in src/lib/i18n/*.ts
+  (ru.ts defines the shape; add new texts to all four), read with useT(). Chosen
+  on the start page or in Settings. /admin is Russian only. /api/translate errors
+  return { code, error }; the app shows its own text for the code.
+- Fonts: family and size set separately for original text, translation and
+  interface (src/lib/ui-settings.ts, localStorage "aufin.ui"; font files via
+  next/font in src/app/fonts.ts).
 - Accounts: open sign-up for anyone (Supabase Auth, email + password, email
   confirmation required). Pages: /signup, /login, /forgot-password,
   /reset-password; email links land on /auth/confirm (token_hash or PKCE code).
 - Supabase project: West EU (Ireland). Schema lives in supabase/migrations;
   the owner runs new migrations by hand in the SQL Editor.
-- /api/translate: requires a signed-in user, checks begin_translation before
-  work (402 when out of credits) and calls consume_translation only after a
-  successful translation. No service-role key is used.
+- /api/translate: requires a signed-in user. Each call is one part of a
+  recording (recording_id). It first takes the user's slot with
+  begin_translation (one request at a time, waits up to 25 s; 429 busy /
+  rate_limited) and frees it with end_translation in `finally`. Then it calls
+  recording_precheck before work (402 when
+  out of credits, 413 when over 30 min) and consume_recording_chunk after a
+  successful part (silence is billed too). No service-role key is used.
 - Database: Supabase Postgres, EU region, RLS on every table. No translation
   history stored (chat stays in the browser session only).
-- Recording limit: 2 minutes (may grow later: chunking or direct upload to storage).
+- Long recordings: up to 30 minutes. The browser cuts the recording into parts
+  at pauses between 1:50 and 2:00 (hard cut at 2:00 if no pause; src/lib/config.ts) and sends them in order; each
+  part's text is appended live to the same chat message.
+- Billing: 1 translation = every started 2 minutes of one recording
+  (table recordings; units = ceil(total_seconds / 120)).
 - Speech-to-text: OpenAI (check current transcribe model, older ones are being retired).
 - Translation: Anthropic Claude.
 - API keys live only in Vercel environment variables, never in code or chat.
@@ -62,24 +84,46 @@
   - time passes (e.g. 1 day / 1 week): 100 translations per calendar day
     (Europe/Helsinki) for ANY pass, no total cap for the period
     (profiles.pass_until + pass_daily_cap). Packs have no daily limit.
-- Spend order per translation: free trial -> active pass -> pack balance.
+- Spend order per translation: daily free (promo) -> free trial -> active pass -> pack balance.
 - Out-of-credits messages (translation_status.reason):
   - trial_used_up -> "Закончились бесплатные переводы" (owner's wording)
   - paid_used_up  -> "Закончились купленные переводы"
-  - pass_daily_limit -> "Исчерпан дневной лимит пропуска (100 переводов)"
+  - pass_daily_limit -> "Исчерпан дневной лимит пропуска..."
+  - daily_free_limit, blocked (manager can block accounts)
 - Owner: Finnish toiminimi, VAT-exempt (< EUR 20k). Vercel must move to Pro
   before taking payments (Hobby is non-commercial).
+- Promo/test accounts (free, for testing and advertising): owner creates the
+  user in Supabase (Authentication -> Users -> Add user, Auto Confirm), then runs
+  `select public.grant_free_minutes('email', 200, 'note');` in the SQL Editor.
+  Minutes go to trial_remaining (200 min = 100 translations; re-running resets,
+  not adds). List: `select * from public.promo_accounts;` (owner only).
+- Daily free minutes (renew every Helsinki calendar day): profiles.daily_free_units,
+  usage_events.source = 'daily', spent first (admin -> daily -> trial -> pass -> pack).
+  Grant: `select public.grant_daily_minutes('email', 200, 'note');` (0 = off).
+  When used up: reason daily_free_limit. Given to the owner's two test accounts.
+- Manager (one account, profiles.is_manager, unique): page /admin (link
+  "Управление" in the chat strip). Statistics, account editing (daily/one-off
+  minutes, pack, pass days, unlimited, block, note), global settings in
+  app_settings (trial for new accounts, pass daily cap, daily_reset_hour in
+  Helsinki time used by helsinki_day_start()), transfer of manager rights.
+  All via SECURITY DEFINER rpc admin_* guarded by _require_manager(). The first
+  manager is set by hand in SQL (email not stored in the repo).
+- User feedback: button "Отзыв" in the chat strip (src/app/feedback.tsx) -> rpc
+  submit_feedback (max 2000 chars, 10 per 24 h per account) -> table feedback.
+  Only the manager reads it, in /admin (admin_feedback, admin_feedback_set_read).
+  No notification is sent for a new one.
 - Build order: 1) accounts + DB, 2) trial limit + usage tracking, 3) Stripe.
 
-## Abuse limits (migration 20261221000000_abuse_limits.sql)
-- Free trial is granted once per normalized mailbox (lowercase, no "+tag",
-  Gmail dots ignored, googlemail = gmail), on email confirmation, and never to
-  domains in public.blocked_email_domains (disposable mail). Only a SHA-256 of
-  the normalized address is kept (public.trial_claims), and it survives account
-  deletion. New profiles start with trial_remaining = 0 until confirmation.
-- /api/translate calls begin_translation() before transcription and
-  end_translation() in `finally`: one translation in flight per user
-  (profiles.busy_until, 2 min safety timeout), max 5 attempts per minute, and
-  max 20 attempts per 24 h for users with no active pass or pack. Returns 429
-  (busy / rate_limited with retry_after). Admins skip these limits.
+## Abuse limits (migration 20261225010000_abuse_limits.sql)
+- Free trial (app_settings.trial_units_new) is granted once per normalized
+  mailbox (lowercase, no "+tag", Gmail dots ignored, googlemail = gmail), on
+  email confirmation, and never to domains in public.blocked_email_domains
+  (disposable mail). Only a SHA-256 of the normalized address is kept
+  (public.trial_claims); it survives account deletion. handle_new_user creates
+  the profile with trial_remaining = 0; grant_trial adds the trial on confirm.
+  Promo grants (grant_free_minutes, admin_update_user) are not affected.
+- One /api/translate request in flight per user (profiles.busy_until, 90 s
+  safety timeout) and max 12 requests per minute (table translation_attempts,
+  kept 1 day). Admins skip both. Closes the race where parallel requests all
+  passed recording_precheck before the first one was charged.
 - Sign-up rate per IP is Supabase's built-in limit (Authentication -> Rate Limits).

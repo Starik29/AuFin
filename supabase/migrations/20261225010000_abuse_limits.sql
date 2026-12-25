@@ -1,14 +1,15 @@
 -- AuFin: защита бесплатных переводов от злоупотреблений.
--- Запускать после 20261219020000_pass_daily_cap.sql: SQL Editor -> New query -> Run.
+-- Запускать после 20261225000000_feedback.sql: SQL Editor -> New query -> Run.
+-- Ничего из прежних миграций не теряется: handle_new_user ниже повторяет версию
+-- из 20261223000000_manager.sql (пробные и лимит пропуска из app_settings).
 --
--- 1. 5 бесплатных переводов даются один раз на почтовый ящик, а не на аккаунт:
+-- 1. Пробные переводы (app_settings.trial_units_new) даются один раз на почтовый ящик, а не на аккаунт:
 --    ivan+1@gmail.com, i.van@gmail.com и ivan@googlemail.com считаются одним
 --    ящиком. Выдаются только после подтверждения почты. Одноразовые почтовые
 --    сервисы (mailinator и т. п.) бесплатных переводов не получают.
--- 2. Один перевод за раз на пользователя: раньше можно было отправить 20
+-- 2. Один запрос за раз на пользователя: раньше можно было отправить 20
 --    запросов одновременно при 1 оставшемся переводе и получить все 20.
--- 3. Лимит частоты: не больше 5 запросов в минуту; без оплаты не больше 20
---    попыток в сутки (распознавание речи стоит денег даже без перевода).
+-- 3. Лимит частоты: не больше 12 запросов (частей записи) в минуту.
 
 -- ---------------------------------------------------------------------------
 -- 1. Пробные переводы: один раз на нормализованный адрес почты.
@@ -95,7 +96,7 @@ as $$
   );
 $$;
 
--- Выдаёт 5 пробных переводов, если этот ящик их ещё не получал.
+-- Выдаёт пробные переводы из настроек, если этот ящик их ещё не получал.
 create function public.grant_trial(p_user_id uuid, p_email text)
 returns void
 language plpgsql
@@ -113,7 +114,10 @@ begin
   on conflict do nothing;
   get diagnostics claimed = row_count;
   if claimed = 1 then
-    update public.profiles set trial_remaining = 5 where id = p_user_id;
+    update public.profiles
+       set trial_remaining = greatest(trial_remaining,
+             coalesce((select trial_units_new from public.app_settings), 5))
+     where id = p_user_id;
   end if;
 end;
 $$;
@@ -127,17 +131,19 @@ select distinct encode(sha256(convert_to(public.normalize_email(email), 'UTF8'))
 on conflict do nothing;
 
 -- Новые профили создаются без пробных переводов; они выдаются при
--- подтверждении почты.
-alter table public.profiles alter column trial_remaining set default 0;
-
+-- подтверждении почты. Лимит пропуска, как и раньше, из настроек.
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  s public.app_settings;
 begin
-  insert into public.profiles (id) values (new.id);
+  select * into s from public.app_settings;
+  insert into public.profiles (id, trial_remaining, pass_daily_cap)
+  values (new.id, 0, coalesce(s.pass_daily_cap, 100));
   if new.email_confirmed_at is not null then
     perform public.grant_trial(new.id, new.email);
   end if;
@@ -164,12 +170,12 @@ create trigger on_auth_user_confirmed
   execute function public.handle_user_confirmed();
 
 -- ---------------------------------------------------------------------------
--- 2-3. Один перевод за раз и лимит частоты.
+-- 2-3. Один запрос за раз и лимит частоты.
 -- ---------------------------------------------------------------------------
 
 alter table public.profiles add column if not exists busy_until timestamptz;
 
--- Журнал попыток (включая неудачные). Хранится 2 суток.
+-- Журнал попыток (включая неудачные). Хранится сутки.
 create table public.translation_attempts (
   id         bigint generated always as identity primary key,
   user_id    uuid        not null references public.profiles (id) on delete cascade,
@@ -179,12 +185,12 @@ create index translation_attempts_user_time on public.translation_attempts (user
 alter table public.translation_attempts enable row level security;
 revoke all on public.translation_attempts from anon, authenticated;
 
--- Вызывается сервером перед распознаванием речи. Если можно переводить,
--- занимает "слот" пользователя (до 2 минут) и возвращает translation_status.
--- Иначе allowed = false и reason:
---   trial_used_up / paid_used_up / pass_daily_limit / no_profile — нет переводов;
---   busy         — предыдущий перевод ещё идёт;
+-- Вызывается сервером перед обработкой каждой части записи, до проверки
+-- баланса. Занимает "слот" пользователя (не дольше 90 секунд) и возвращает
+-- allowed = true. Иначе allowed = false и reason:
+--   busy         — предыдущая часть ещё обрабатывается (сервер подождёт и повторит);
 --   rate_limited — слишком часто (retry_after — через сколько секунд можно).
+-- Хватает ли переводов, проверяет потом recording_precheck.
 create function public.begin_translation()
 returns json
 language plpgsql
@@ -193,23 +199,15 @@ set search_path = ''
 as $$
 declare
   p           public.profiles;
-  st          json;
-  paying      boolean;
   last_minute integer;
-  last_day    integer;
   oldest      timestamptz;
 begin
   select * into p from public.profiles where id = auth.uid() for update;
   if not found then
     return json_build_object('allowed', false, 'reason', 'no_profile');
   end if;
-
-  st := public.translation_status();
-  if not (st->>'allowed')::boolean then
-    return st;
-  end if;
   if p.is_admin then
-    return st;
+    return json_build_object('allowed', true);
   end if;
 
   if p.busy_until > now() then
@@ -218,30 +216,18 @@ begin
   end if;
 
   delete from public.translation_attempts
-   where user_id = p.id and created_at < now() - interval '2 days';
+   where user_id = p.id and created_at < now() - interval '1 day';
 
-  select count(*) into last_minute from public.translation_attempts
+  select count(*), min(created_at) into last_minute, oldest from public.translation_attempts
    where user_id = p.id and created_at > now() - interval '1 minute';
-  if last_minute >= 5 then
-    select min(created_at) into oldest from public.translation_attempts
-     where user_id = p.id and created_at > now() - interval '1 minute';
+  if last_minute >= 12 then
     return json_build_object('allowed', false, 'reason', 'rate_limited',
       'retry_after', greatest(1, ceil(extract(epoch from oldest + interval '1 minute' - now()))::int));
   end if;
 
-  paying := coalesce(p.pass_until > now(), false) or p.pack_balance > 0;
-  if not paying then
-    select count(*), min(created_at) into last_day, oldest from public.translation_attempts
-     where user_id = p.id and created_at > now() - interval '24 hours';
-    if last_day >= 20 then
-      return json_build_object('allowed', false, 'reason', 'rate_limited',
-        'retry_after', greatest(1, ceil(extract(epoch from oldest + interval '24 hours' - now()))::int));
-    end if;
-  end if;
-
   insert into public.translation_attempts (user_id) values (p.id);
-  update public.profiles set busy_until = now() + interval '2 minutes' where id = p.id;
-  return st;
+  update public.profiles set busy_until = now() + interval '90 seconds' where id = p.id;
+  return json_build_object('allowed', true);
 end;
 $$;
 

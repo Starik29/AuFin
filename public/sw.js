@@ -1,7 +1,7 @@
 // Service worker AuFin: показывает страницу «Нет подключения», если приложение
 // открывают без интернета. Ничего, кроме этой страницы, не кэширует,
 // поэтому всегда загружается самая свежая версия приложения.
-const CACHE = "aufin-offline-v1";
+const CACHE = "aufin-offline-v2";
 const OFFLINE_URL = "/offline.html";
 
 self.addEventListener("install", (event) => {

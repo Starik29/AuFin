@@ -61,7 +61,7 @@ export function Turnstile({ onToken, resetKey }: { onToken: (token: string) => v
         if (cancelled || !boxRef.current) return;
         widgetRef.current = api.render(boxRef.current, {
           sitekey: TURNSTILE_SITE_KEY,
-          language: "ru",
+          language: "auto",
           callback: (token: string) => onTokenRef.current(token),
           "expired-callback": () => onTokenRef.current(""),
           "error-callback": () => onTokenRef.current(""),
