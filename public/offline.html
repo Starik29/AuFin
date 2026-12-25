@@ -29,6 +29,24 @@
     <p class="muted">Для распознавания речи и перевода AuFin нужен интернет. Проверьте Wi-Fi или мобильные данные.</p>
     <button type="button" onclick="location.reload()">Повторить</button>
   </div>
+  <script>
+    // Язык интерфейса из настроек приложения (src/lib/ui-boot.ts). Русский текст уже на странице.
+    (function () {
+      var texts = {
+        en: ["No internet connection", "AuFin needs the internet to recognise speech and translate. Check your Wi-Fi or mobile data.", "Try again"],
+        uk: ["Немає підключення до інтернету", "Для розпізнавання мовлення та перекладу AuFin потрібен інтернет. Перевірте Wi-Fi або мобільні дані.", "Повторити"],
+        fi: ["Ei internetyhteyttä", "AuFin tarvitsee internetyhteyden puheen tunnistamiseen ja kääntämiseen. Tarkista Wi-Fi tai mobiilidata.", "Yritä uudelleen"]
+      };
+      try {
+        var lang = JSON.parse(localStorage.getItem("aufin.ui") || "{}").lang;
+        var t = texts[lang];
+        if (!t) return;
+        document.documentElement.lang = lang;
+        document.title = "AuFin — " + t[0];
+        ["h1", ".muted", "button"].forEach(function (s, i) { document.querySelector(s).textContent = t[i]; });
+      } catch (e) {}
+    })();
+  </script>
   <script>window.addEventListener("online", function () { location.reload(); });</script>
 </body>
 </html>

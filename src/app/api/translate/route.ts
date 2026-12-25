@@ -3,6 +3,7 @@ import OpenAI, { toFile } from "openai";
 import { createSupabaseServer } from "@/lib/supabase/server";
 import { supabaseConfigured } from "@/lib/supabase/env";
 import { MAX_AUDIO_BYTES } from "@/lib/config";
+import { DICTIONARIES, type ApiErrorCode } from "@/lib/i18n";
 import { findLanguage } from "@/lib/languages";
 
 export const maxDuration = 60;
@@ -19,14 +20,17 @@ Earlier lines of the same conversation may be given for context: use them only t
 Reply with the ${language} translation only: no notes, no quotes, no transliteration.`;
 }
 
-type ErrorBody = { error: string };
+/** code — для приложения (текст на языке интерфейса), error — запасной текст. */
+function apiError(code: ApiErrorCode) {
+  return { code, error: DICTIONARIES.ru.api[code] };
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Для оценки длительности по размеру: запись идёт с битрейтом ~32 кбит/с. */
 const BYTES_PER_SECOND_ESTIMATE = 6000;
 
-function fail(status: number, error: string) {
-  return Response.json({ error } satisfies ErrorBody, { status });
+function fail(status: number, code: ApiErrorCode) {
+  return Response.json(apiError(code), { status });
 }
 
 function extensionFor(mime: string): string {
@@ -41,31 +45,31 @@ function extensionFor(mime: string): string {
 
 export async function POST(request: Request) {
   if (!supabaseConfigured) {
-    return fail(500, "Не настроено подключение к Supabase.");
+    return fail(500, "supabase_missing");
   }
   const supabase = await createSupabaseServer();
   const { data: claims } = await supabase.auth.getClaims();
   if (!claims?.claims?.sub) {
-    return fail(401, "Войдите в аккаунт.");
+    return fail(401, "sign_in");
   }
 
   if (!process.env.OPENAI_API_KEY) {
-    return fail(500, "Не задан ключ OPENAI_API_KEY в настройках Vercel.");
+    return fail(500, "openai_key_missing");
   }
 
   let form: FormData;
   try {
     form = await request.formData();
   } catch {
-    return fail(400, "Не удалось прочитать запрос.");
+    return fail(400, "bad_request");
   }
 
   const audio = form.get("audio");
   if (!(audio instanceof Blob) || audio.size === 0) {
-    return fail(400, "Аудио не получено.");
+    return fail(400, "no_audio");
   }
   if (audio.size > MAX_AUDIO_BYTES) {
-    return fail(413, "Запись слишком большая.");
+    return fail(413, "audio_too_big");
   }
 
   // Часть какой записи это: длинная запись приходит несколькими частями с одним id.
@@ -82,7 +86,7 @@ export async function POST(request: Request) {
   });
   if (precheckError) {
     console.error("recording_precheck failed", precheckError);
-    return fail(500, "Не удалось проверить баланс переводов.");
+    return fail(500, "balance_failed");
   }
   if (!precheck?.allowed) {
     const { data: status } = await supabase.rpc("translation_status");
@@ -96,7 +100,7 @@ export async function POST(request: Request) {
   const wantTranslation = form.get("translate") !== "0";
   const language = findLanguage(String(form.get("target") ?? ""));
   if (wantTranslation && !process.env.ANTHROPIC_API_KEY) {
-    return fail(500, "Не задан ключ ANTHROPIC_API_KEY в настройках Vercel.");
+    return fail(500, "anthropic_key_missing");
   }
 
   let context: string[] = [];
@@ -135,12 +139,12 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error("Transcription failed", error);
     if (error instanceof OpenAI.AuthenticationError) {
-      return fail(502, "OpenAI не принял ключ. Проверьте OPENAI_API_KEY.");
+      return fail(502, "openai_key_rejected");
     }
     if (error instanceof OpenAI.RateLimitError) {
-      return fail(502, "OpenAI: превышен лимит или закончился баланс.");
+      return fail(502, "openai_limit");
     }
-    return fail(502, "Не удалось распознать речь.");
+    return fail(502, "transcribe_failed");
   }
 
   // Время записи учитывается, даже если в этой части была тишина.
@@ -180,7 +184,7 @@ export async function POST(request: Request) {
       ],
     });
     if (response.stop_reason === "refusal") {
-      return Response.json({ finnish, translation: "", error: "Модель отказалась переводить этот текст." });
+      return Response.json({ finnish, translation: "", ...apiError("translate_refused") });
     }
     translation = response.content
       .flatMap((block) => (block.type === "text" ? [block.text] : []))
@@ -189,9 +193,9 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error("Translation failed", error);
     if (error instanceof Anthropic.AuthenticationError) {
-      return Response.json({ finnish, translation: "", error: "Anthropic не принял ключ. Проверьте ANTHROPIC_API_KEY." });
+      return Response.json({ finnish, translation: "", ...apiError("anthropic_key_rejected") });
     }
-    return Response.json({ finnish, translation: "", error: "Не удалось перевести текст." });
+    return Response.json({ finnish, translation: "", ...apiError("translate_failed") });
   }
 
   // Перевод получен: учитываем время этой части и возвращаем новый баланс.
