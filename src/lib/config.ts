@@ -9,9 +9,9 @@ export const SEGMENT_MIN_SECONDS = 110; // 1:50
 export const SEGMENT_MAX_SECONDS = 120; // 2:00
 
 /**
- * Пользователю и управляющему всё показываем в минутах. В базе остатки и списания
- * хранятся в шагах (поля *_units, pack_balance, pass_daily_cap):
- * 1 шаг = каждые начатые 2 минуты одной записи.
+ * Пользователю и управляющему всё показываем в минутах. Раньше в базе остатки и списания
+ * хранились в шагах (поля *_units, pack_balance, pass_daily_cap):
+ * 1 шаг = 2 минуты. Нужно только для legacy-units.ts.
  */
 export const UNIT_MINUTES = 2;
 export const unitsToMinutes = (units: number) => units * UNIT_MINUTES;

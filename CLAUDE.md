@@ -39,7 +39,7 @@
 - Account menu (src/app/account-menu.tsx): round pastel avatar in the chat header
   with minutes left "X из Y", settings, feedback, sign-out and, for the manager,
   "Управление". Items are disabled while recording. Trial and pack totals =
-  balance + the user's own usage_events of that source (no total is stored).
+  balance + minutes used from that source (translation_status; no total is stored).
 - Accounts: open sign-up for anyone (Supabase Auth, email + password, email
   confirmation required). Pages: /signup, /login, /forgot-password,
   /reset-password; email links land on /auth/confirm (token_hash or PKCE code).
@@ -59,11 +59,15 @@
   at pauses between 1:50 and 2:00 (hard cut at 2:00 if no pause; src/lib/config.ts) and sends them in order; each
   part's text is appended live to the same chat message.
 - Everything users and the manager see (balances, limits, charges, messages) is in
-  MINUTES only; never "N переводов". The database stores 2-minute steps ("units":
-  *_units, trial_remaining, pack_balance, pass_daily_cap); convert with
-  unitsToMinutes / minutesToUnits (src/lib/config.ts).
-- Billing: 2 minutes for every started 2 minutes of one recording
-  (table recordings; units = ceil(total_seconds / 120)).
+  MINUTES only; never "N переводов". The database stores minutes too (*_minutes
+  columns; usage_events.minutes = minutes charged by that row, sum it, don't count rows).
+- Billing: 1 minute for every started minute of one recording (table recordings;
+  minutes_charged = ceil(total_seconds / 60)). With at least 1 minute left a part
+  (max 2 min) is still processed and charged down to 0, so no recorded speech is lost.
+- Migration 20261225030000_minute_billing.sql converted 2-minute units to minutes. Its
+  functions still return the old unit fields for cached old pages, and
+  src/lib/legacy-units.ts lets the site run on the old schema; both can be removed
+  once the owner has run the SQL and the new site is live.
 - Speech-to-text: OpenAI (check current transcribe model, older ones are being retired).
 - Translation: Anthropic Claude.
 - API keys live only in Vercel environment variables, never in code or chat.
@@ -92,8 +96,8 @@
   - minute packs (e.g. 40 / 200 minutes, no expiry);
   - time passes (e.g. 1 day / 1 week): 200 minutes per calendar day
     (Europe/Helsinki) for ANY pass, no total cap for the period
-    (profiles.pass_until + pass_daily_cap). Packs have no daily limit.
-- Spend order per 2 minutes: daily free (promo) -> free trial -> active pass -> pack balance.
+    (profiles.pass_until + pass_daily_minutes). Packs have no daily limit.
+- Spend order per minute: daily free (promo) -> free trial -> active pass -> pack balance.
 - Out-of-credits messages (translation_status.reason):
   - trial_used_up -> "Закончились бесплатные минуты"
   - paid_used_up  -> "Закончились купленные минуты"
@@ -104,9 +108,8 @@
 - Promo/test accounts (free, for testing and advertising): owner creates the
   user in Supabase (Authentication -> Users -> Add user, Auto Confirm), then runs
   `select public.grant_free_minutes('email', 200, 'note');` in the SQL Editor.
-  Minutes go to trial_remaining (200 min = 100 translations; re-running resets,
-  not adds). List: `select * from public.promo_accounts;` (owner only).
-- Daily free minutes (renew every Helsinki calendar day): profiles.daily_free_units,
+  Minutes go to profiles.trial_minutes (re-running resets, not adds). List: `select * from public.promo_accounts;` (owner only).
+- Daily free minutes (renew every Helsinki calendar day): profiles.daily_free_minutes,
   usage_events.source = 'daily', spent first (admin -> daily -> trial -> pass -> pack).
   Grant: `select public.grant_daily_minutes('email', 200, 'note');` (0 = off).
   When used up: reason daily_free_limit. Given to the owner's two test accounts.
@@ -124,12 +127,12 @@
 - Build order: 1) accounts + DB, 2) trial limit + usage tracking, 3) Stripe.
 
 ## Abuse limits (migrations 20261225010000_abuse_limits.sql, 20261225020000_slot_token.sql)
-- Free trial (app_settings.trial_units_new) is granted once per normalized
+- Free trial (app_settings.trial_minutes_new) is granted once per normalized
   mailbox (lowercase, no "+tag", Gmail dots ignored, googlemail = gmail), on
   email confirmation, and never to domains in public.blocked_email_domains
   (disposable mail). Only a SHA-256 of the normalized address is kept
   (public.trial_claims); it survives account deletion. handle_new_user creates
-  the profile with trial_remaining = 0; grant_trial adds the trial on confirm.
+  the profile with trial_minutes = 0; grant_trial adds the trial on confirm.
   Promo grants (grant_free_minutes, admin_update_user) are not affected.
 - One /api/translate request in flight per user (table translation_slots,
   no browser access; 90 s safety timeout) and max 12 requests per minute (table translation_attempts,

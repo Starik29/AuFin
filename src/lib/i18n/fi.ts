@@ -20,7 +20,7 @@ export const fi: Dictionary = {
     offlineBanner: "Ei internetyhteyttä. Äänitys ja käännös eivät ole käytettävissä, keskustelu on tallessa.",
     emptySpeak: "Napauta mikrofonia ja puhu alkuperäiskielellä.",
     emptyLive: "Käännös ilmestyy äänityksen edetessä.",
-    emptyLimits: "Äänitys enintään 30 minuuttia. Minuutit veloitetaan kahden erissä: jokaisesta alkaneesta 2 minuutista.",
+    emptyLimits: "Äänitys enintään 30 minuuttia. Jokaisesta alkaneesta minuutista veloitetaan 1 minuutti.",
     translatingMore: "Käännän seuraavaa osaa…",
     transcribingMore: "Tunnistan seuraavaa osaa…",
     listeningTranslation:

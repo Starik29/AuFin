@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { minutesToUnits, unitsToMinutes } from "@/lib/config";
+import { mapToMinutes, minutesToUnits, withMinutes } from "@/lib/legacy-units";
 import { getSupabase } from "@/lib/supabase/client";
 
 type Overview = {
@@ -12,15 +12,15 @@ type Overview = {
   users_7d: number;
   active_today: number;
   active_7d: number;
-  units_today: number;
-  units_7d: number;
-  units_total: number;
+  minutes_today: number;
+  minutes_7d: number;
+  minutes_total: number;
   audio_minutes_today: number;
   audio_minutes_total: number;
-  by_source_today: Record<string, number>;
-  by_source_total: Record<string, number>;
-  days: { day: string; users: number; units: number }[];
-  settings: { trial_units_new: number; pass_daily_cap: number; daily_reset_hour: number };
+  minutes_by_source_today: Record<string, number>;
+  minutes_by_source_total: Record<string, number>;
+  days: { day: string; users: number; minutes: number }[];
+  settings: { trial_minutes_new: number; pass_daily_minutes: number; daily_reset_hour: number };
   next_reset: string;
 };
 
@@ -33,21 +33,42 @@ type Account = {
   is_manager: boolean;
   is_admin: boolean;
   is_blocked: boolean;
-  trial_remaining: number;
-  pack_balance: number;
+  trial_minutes: number;
+  pack_minutes: number;
   pass_until: string | null;
-  pass_daily_cap: number;
-  daily_free_units: number;
+  pass_daily_minutes: number;
+  daily_free_minutes: number;
   note: string | null;
-  units_today: number;
-  daily_used_today: number;
-  units_total: number;
+  minutes_today: number;
+  daily_used_minutes: number;
+  minutes_total: number;
 };
 
 type FeedbackItem = { id: number; created_at: string; message: string; is_read: boolean; email: string };
 
-/** На этой странице всё в минутах, в базе — шаги по 2 минуты. */
-const min = unitsToMinutes;
+/** Старая база отдаёт шаги по 2 минуты, см. legacy-units.ts. */
+type LegacyOverview = Overview & { by_source_today: Record<string, number>; by_source_total: Record<string, number> };
+
+function readOverview(raw: LegacyOverview): Overview {
+  return {
+    ...withMinutes(raw, { minutes_today: "units_today", minutes_7d: "units_7d", minutes_total: "units_total" }),
+    minutes_by_source_today: raw.minutes_by_source_today ?? mapToMinutes(raw.by_source_today),
+    minutes_by_source_total: raw.minutes_by_source_total ?? mapToMinutes(raw.by_source_total),
+    days: raw.days.map((d) => withMinutes(d, { minutes: "units" })),
+    settings: withMinutes(raw.settings, { trial_minutes_new: "trial_units_new", pass_daily_minutes: "pass_daily_cap" }),
+  };
+}
+
+const readAccount = (a: Account): Account =>
+  withMinutes(a, {
+    trial_minutes: "trial_remaining",
+    pack_minutes: "pack_balance",
+    pass_daily_minutes: "pass_daily_cap",
+    daily_free_minutes: "daily_free_units",
+    minutes_today: "units_today",
+    daily_used_minutes: "daily_used_today",
+    minutes_total: "units_total",
+  });
 
 const SOURCE_NAMES: Record<string, string> = {
   daily: "суточные бесплатные",
@@ -111,7 +132,7 @@ export default function AdminPanel() {
       if (!error.message.includes("forbidden")) flash(errorText(error.message));
       return;
     }
-    setOverview(data as Overview);
+    setOverview(readOverview(data as LegacyOverview));
     setState("ready");
   }, [flash]);
 
@@ -199,7 +220,7 @@ function Stat({ label, value, sub }: { label: string; value: string | number; su
 function Stats({ o, onRefresh }: { o: Overview; onRefresh: () => void }) {
   const sources = (rec: Record<string, number>) =>
     Object.entries(rec)
-      .map(([k, v]) => `${SOURCE_NAMES[k] ?? k}: ${min(v)} мин`)
+      .map(([k, v]) => `${SOURCE_NAMES[k] ?? k}: ${v} мин`)
       .join(", ") || "—";
 
   return (
@@ -207,12 +228,12 @@ function Stats({ o, onRefresh }: { o: Overview; onRefresh: () => void }) {
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <Stat label="Аккаунтов" value={o.users_total} sub={`новых: сегодня ${o.users_today}, за 7 дней ${o.users_7d}`} />
         <Stat label="Активных сегодня" value={o.active_today} sub={`за 7 дней: ${o.active_7d}`} />
-        <Stat label="Списано минут сегодня" value={min(o.units_today)} sub={`за 7 дней: ${min(o.units_7d)}`} />
-        <Stat label="Списано минут всего" value={min(o.units_total)} sub={`записано звука: ${o.audio_minutes_total} мин`} />
+        <Stat label="Списано минут сегодня" value={o.minutes_today} sub={`за 7 дней: ${o.minutes_7d}`} />
+        <Stat label="Списано минут всего" value={o.minutes_total} sub={`записано звука: ${o.audio_minutes_total} мин`} />
       </div>
       <div className="mt-3 space-y-1 text-sm text-zinc-600 dark:text-zinc-400">
-        <p>Сегодня по источникам: {sources(o.by_source_today)}</p>
-        <p>Всего по источникам: {sources(o.by_source_total)}</p>
+        <p>Сегодня по источникам: {sources(o.minutes_by_source_today)}</p>
+        <p>Всего по источникам: {sources(o.minutes_by_source_total)}</p>
         <p>Записано звука сегодня: {o.audio_minutes_today} мин. Следующее обнуление: {formatDate(o.next_reset)}</p>
       </div>
       <div className={`${card} mt-3 overflow-x-auto p-0`}>
@@ -229,7 +250,7 @@ function Stats({ o, onRefresh }: { o: Overview; onRefresh: () => void }) {
               <tr key={d.day} className="border-t border-zinc-100 dark:border-zinc-900">
                 <td className="px-4 py-1.5">{d.day}</td>
                 <td className="px-4 py-1.5 text-right">{d.users}</td>
-                <td className="px-4 py-1.5 text-right">{min(d.units)}</td>
+                <td className="px-4 py-1.5 text-right">{d.minutes}</td>
               </tr>
             ))}
           </tbody>
@@ -306,7 +327,7 @@ function Accounts({ myId, flash, onChanged }: { myId: string; flash: (t: string)
     async (q: string) => {
       const { data, error } = await getSupabase().rpc("admin_users", { p_search: q.trim() });
       if (error) flash(errorText(error.message));
-      else setAccounts(data as Account[]);
+      else setAccounts((data as Account[]).map(readAccount));
     },
     [flash],
   );
@@ -375,10 +396,10 @@ function AccountRow({
 }) {
   const passActive = a.pass_until && new Date(a.pass_until) > new Date();
   const balance = [
-    a.daily_free_units > 0 && `сутки: ${min(a.daily_free_units - a.daily_used_today)} из ${min(a.daily_free_units)} мин`,
-    a.trial_remaining > 0 && `разовые: ${min(a.trial_remaining)} мин`,
+    a.daily_free_minutes > 0 && `сутки: ${a.daily_free_minutes - a.daily_used_minutes} из ${a.daily_free_minutes} мин`,
+    a.trial_minutes > 0 && `разовые: ${a.trial_minutes} мин`,
     passActive && `пропуск до ${formatDate(a.pass_until)}`,
-    a.pack_balance > 0 && `пакет: ${min(a.pack_balance)} мин`,
+    a.pack_minutes > 0 && `пакет: ${a.pack_minutes} мин`,
   ].filter(Boolean);
 
   return (
@@ -394,7 +415,7 @@ function AccountRow({
         </div>
         <div className="mt-1 text-xs text-zinc-500">
           {a.note && <span className="mr-2">«{a.note}»</span>}
-          Сегодня {min(a.units_today)} мин · всего {min(a.units_total)} мин · вход: {formatDate(a.last_sign_in_at)} · создан:{" "}
+          Сегодня {a.minutes_today} мин · всего {a.minutes_total} мин · вход: {formatDate(a.last_sign_in_at)} · создан:{" "}
           {formatDate(a.created_at)}
         </div>
         <div className="mt-0.5 text-xs text-zinc-500">{balance.join(" · ") || (a.is_admin ? "" : "минут нет")}</div>
@@ -405,9 +426,9 @@ function AccountRow({
 }
 
 function AccountEditor({ a, isMe, onSaved, flash }: { a: Account; isMe: boolean; onSaved: () => void; flash: (t: string) => void }) {
-  const [daily, setDaily] = useState(String(min(a.daily_free_units)));
-  const [trial, setTrial] = useState(String(min(a.trial_remaining)));
-  const [pack, setPack] = useState(String(min(a.pack_balance)));
+  const [daily, setDaily] = useState(String(a.daily_free_minutes));
+  const [trial, setTrial] = useState(String(a.trial_minutes));
+  const [pack, setPack] = useState(String(a.pack_minutes));
   const [passDays, setPassDays] = useState("");
   const [unlimited, setUnlimited] = useState(a.is_admin);
   const [blocked, setBlocked] = useState(a.is_blocked);
@@ -417,9 +438,12 @@ function AccountEditor({ a, isMe, onSaved, flash }: { a: Account; isMe: boolean;
   async function save() {
     const changes: Record<string, unknown> = {};
     const num = (v: string) => Math.max(0, Math.floor(Number(v) || 0));
-    if (num(daily) !== min(a.daily_free_units)) changes.daily_minutes = num(daily);
-    if (num(trial) !== min(a.trial_remaining)) changes.trial_minutes = num(trial);
-    if (num(pack) !== min(a.pack_balance)) changes.pack_units = minutesToUnits(num(pack));
+    if (num(daily) !== a.daily_free_minutes) changes.daily_minutes = num(daily);
+    if (num(trial) !== a.trial_minutes) changes.trial_minutes = num(trial);
+    if (num(pack) !== a.pack_minutes) {
+      changes.pack_minutes = num(pack);
+      changes.pack_units = minutesToUnits(num(pack)); // старая база
+    }
     if (passDays.trim() !== "") changes.pass_days = num(passDays);
     if (unlimited !== a.is_admin) changes.is_admin = unlimited;
     if (blocked !== a.is_blocked) changes.is_blocked = blocked;
@@ -482,8 +506,8 @@ function AccountEditor({ a, isMe, onSaved, flash }: { a: Account; isMe: boolean;
 /* ---------- Лимиты и обнуление ---------- */
 
 function Settings({ o, flash, onChanged }: { o: Overview; flash: (t: string) => void; onChanged: () => void }) {
-  const [trialNew, setTrialNew] = useState(String(min(o.settings.trial_units_new)));
-  const [passCap, setPassCap] = useState(String(min(o.settings.pass_daily_cap)));
+  const [trialNew, setTrialNew] = useState(String(o.settings.trial_minutes_new));
+  const [passCap, setPassCap] = useState(String(o.settings.pass_daily_minutes));
   const [resetHour, setResetHour] = useState(o.settings.daily_reset_hour);
   const [saving, setSaving] = useState(false);
 
@@ -491,8 +515,11 @@ function Settings({ o, flash, onChanged }: { o: Overview; flash: (t: string) => 
     const changes: Record<string, number> = {};
     const tn = Math.max(0, Math.floor(Number(trialNew) || 0));
     const pc = Math.max(1, Math.floor(Number(passCap) || 1));
-    if (tn !== min(o.settings.trial_units_new)) changes.trial_minutes_new = tn;
-    if (pc !== min(o.settings.pass_daily_cap)) changes.pass_daily_cap = minutesToUnits(pc);
+    if (tn !== o.settings.trial_minutes_new) changes.trial_minutes_new = tn;
+    if (pc !== o.settings.pass_daily_minutes) {
+      changes.pass_daily_minutes = pc;
+      changes.pass_daily_cap = minutesToUnits(pc); // старая база
+    }
     if (resetHour !== o.settings.daily_reset_hour) changes.daily_reset_hour = resetHour;
     if (!Object.keys(changes).length) {
       flash("Ничего не изменено.");
@@ -534,7 +561,7 @@ function Settings({ o, flash, onChanged }: { o: Overview; flash: (t: string) => 
         <p className="text-xs text-zinc-500 sm:col-span-3">
           Время обнуления действует для суточных бесплатных минут и дневного лимита пропусков. Следующее обнуление:{" "}
           {formatDate(o.next_reset)}. Бесплатные минуты новым аккаунтам — только для тех, кто зарегистрируется после
-          изменения. Минуты списываются по 2, поэтому нечётное число округляется вверх.
+          изменения.
         </p>
         <div className="sm:col-span-3">
           <button onClick={save} disabled={saving} className={button}>

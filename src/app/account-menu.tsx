@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import type { Dictionary } from "@/lib/i18n";
-import { minuteRows, type MinuteRow, type TranslationStatus, type UsedUnits } from "@/lib/status";
+import { minuteRows, type MinuteRow, type TranslationStatus } from "@/lib/status";
 import { getSupabase } from "@/lib/supabase/client";
 import { useT } from "@/lib/ui-settings";
 
@@ -24,15 +24,6 @@ function rowTitle(row: MinuteRow, t: Dictionary): string {
     minute: "2-digit",
   });
   return t.account.pass(until);
-}
-
-/** Сколько минут (в шагах по 2) уже потрачено из бесплатных и из пакета (нужно для «из скольки»). */
-async function loadUsedUnits(): Promise<UsedUnits | null> {
-  const count = (source: "trial" | "pack") =>
-    getSupabase().from("usage_events").select("id", { count: "exact", head: true }).eq("source", source);
-  const [trial, pack] = await Promise.all([count("trial"), count("pack")]);
-  if (trial.error || pack.error || trial.count === null || pack.count === null) return null;
-  return { trial: trial.count, pack: pack.count };
 }
 
 /** Круглый значок аккаунта в шапке; по нажатию раскрывается меню. */
@@ -56,7 +47,6 @@ export default function AccountMenu({
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const [used, setUsed] = useState<UsedUnits | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const letter = (email.trim()[0] ?? "?").toUpperCase();
@@ -88,9 +78,6 @@ export default function AccountMenu({
       .then(({ data }) => {
         if (data) onStatus(data as TranslationStatus);
       });
-    loadUsedUnits().then((units) => {
-      if (units) setUsed(units);
-    });
   }
 
   function choose(action: () => void) {
@@ -101,7 +88,7 @@ export default function AccountMenu({
   const avatar = "flex items-center justify-center rounded-full bg-violet-200 font-semibold text-violet-900 dark:bg-violet-300";
   const item =
     "flex w-full items-center gap-3 px-4 py-3 text-left text-sm hover:bg-violet-50 disabled:opacity-40 dark:hover:bg-white/5";
-  const rows = minuteRows(status, used);
+  const rows = minuteRows(status);
 
   return (
     <div ref={rootRef} className="relative ml-1 shrink-0">
