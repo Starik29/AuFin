@@ -76,3 +76,10 @@ export function minuteRows(status: TranslationStatus | null): MinuteRow[] {
   if (rows.length === 0) rows.push(...[trial, pack].filter((row) => row.total));
   return rows;
 }
+
+/** Короткий остаток для шапки: сумма всего, что можно потратить сейчас. Пусто, пока остаток не загружен. */
+export function headerBalance(s: TranslationStatus | null, t: Dictionary): string {
+  if (!s) return "";
+  if (s.is_admin) return t.status.unlimited;
+  return t.account.headerLeft(minuteRows(s).reduce((sum, row) => sum + row.left, 0));
+}

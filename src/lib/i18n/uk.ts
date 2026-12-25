@@ -54,6 +54,7 @@ export const uk: Dictionary = {
   account: {
     title: "Обліковий запис",
     minutesLeft: "Залишилося хвилин",
+    headerLeft: (minutes) => `Залишилося ${minutes} хв`,
     daily: "На сьогодні",
     trial: "Безкоштовні",
     pack: "Пакет",

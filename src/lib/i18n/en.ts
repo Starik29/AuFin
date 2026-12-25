@@ -55,6 +55,7 @@ export const en: Dictionary = {
   account: {
     title: "Account",
     minutesLeft: "Minutes left",
+    headerLeft: (minutes) => `${minutes} min left`,
     daily: "Today",
     trial: "Free",
     pack: "Pack",
