@@ -24,9 +24,9 @@ export const en: Dictionary = {
     translatingMore: "Translating the next part…",
     transcribingMore: "Transcribing the next part…",
     listeningTranslation:
-      "Listening… the translation will appear when you stop recording (long recordings arrive in parts, about every 2 minutes).",
+      "Listening… the translation will appear when you stop recording (long recordings arrive in parts, about every 20 seconds).",
     listeningText:
-      "Listening… the text will appear when you stop recording (long recordings arrive in parts, about every 2 minutes).",
+      "Listening… the text will appear when you stop recording (long recordings arrive in parts, about every 20 seconds).",
     dndTip:
       "Tip: turn on Do Not Disturb on your phone so that calls and notifications don't interrupt the recording or end up in it.",
     tipOk: "Got it",

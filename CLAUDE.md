@@ -56,8 +56,12 @@
 - Database: Supabase Postgres, EU region, RLS on every table. No translation
   history stored (chat stays in the browser session only).
 - Long recordings: up to 30 minutes. The browser cuts the recording into parts
-  at pauses between 1:50 and 2:00 (hard cut at 2:00 if no pause; src/lib/config.ts) and sends them in order; each
-  part's text is appended live to the same chat message.
+  at pauses between 15 and 25 s (from 20 s a shorter pause is enough, hard cut at 25 s;
+  SEGMENT_* in src/lib/config.ts) and sends them in order; each part's text is appended
+  live to the same chat message. A pause is relative to the speaker's average loudness.
+  Part length must not affect the price: charge by the recording's total seconds.
+- Chat scrolling: src/app/use-follow-scroll.ts glides down to new text, keeps the
+  translation still while the original above it grows, and stops if the user scrolls up.
 - Everything users and the manager see (balances, limits, charges, messages) is in
   MINUTES only; never "N переводов". The database stores 2-minute steps ("units":
   *_units, trial_remaining, pack_balance, pass_daily_cap); convert with
