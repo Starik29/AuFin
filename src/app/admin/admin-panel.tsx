@@ -579,48 +579,123 @@ function Transfer({ flash }: { flash: (t: string) => void }) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [target, setTarget] = useState<string | null>(null); // найденный аккаунт, ждёт подтверждения
 
-  async function transfer() {
-    const target = email.trim();
-    if (!target) return;
-    if (
-      !confirm(
-        `Передать полномочия управляющего аккаунту ${target}?\n\nВы потеряете доступ к этой странице. Вернуть его сможет только новый управляющий.`,
-      )
-    )
+  /** Сначала проверяем, что аккаунт есть, и только потом спрашиваем подтверждение. */
+  async function check(e: React.FormEvent) {
+    e.preventDefault();
+    const wanted = email.trim().toLowerCase();
+    if (!wanted || busy) return;
+    setBusy(true);
+    setError("");
+    const { data, error } = await getSupabase().rpc("admin_users", { p_search: wanted });
+    setBusy(false);
+    if (error) {
+      setError(errorText(error.message));
       return;
+    }
+    const account = (data as Account[]).find((a) => a.email?.toLowerCase() === wanted);
+    if (!account) setError("Пользователь с такой почтой не зарегистрирован. Полномочия не переданы.");
+    else if (!account.confirmed) setError("Этот пользователь ещё не подтвердил почту. Полномочия не переданы.");
+    else if (account.is_manager) setError("Это ваш аккаунт: вы уже управляющий.");
+    else setTarget(account.email);
+  }
+
+  /** База ещё раз проверяет получателя сама (admin_transfer_manager). */
+  async function transfer() {
+    if (!target || busy) return;
     setBusy(true);
     const { error } = await getSupabase().rpc("admin_transfer_manager", { p_email: target });
     setBusy(false);
+    setTarget(null);
     if (error) {
-      flash(errorText(error.message));
+      setError(errorText(error.message));
       return;
     }
-    alert(`Полномочия переданы: ${target}.`);
-    router.push("/");
+    flash(`Полномочия переданы: ${target}.`);
+    setTimeout(() => router.push("/"), 2000);
   }
 
   return (
     <Section title="Передача полномочий">
       <div className={card}>
         <p className="mb-3 text-sm text-zinc-600 dark:text-zinc-400">
-          Управляющий всегда один. После передачи эта страница станет доступна только новому управляющему. Аккаунт должен
-          быть зарегистрирован и подтвердить почту.
+          Управляющий всегда один. После передачи эта страница станет доступна только новому управляющему. Передать
+          полномочия можно только зарегистрированному пользователю, который подтвердил почту.
         </p>
-        <div className="flex flex-col gap-2 sm:flex-row">
+        <form onSubmit={check} className="flex flex-col gap-2 sm:flex-row">
           <input
             className={input}
             type="email"
             placeholder="почта нового управляющего"
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => {
+              setEmail(e.target.value);
+              setError("");
+            }}
             aria-label="Почта нового управляющего"
           />
-          <button onClick={transfer} disabled={busy || !email.trim()} className={`${ghost} whitespace-nowrap text-red-700 dark:text-red-400`}>
-            Передать полномочия
+          <button type="submit" disabled={busy || !email.trim()} className={`${ghost} whitespace-nowrap text-red-700 disabled:opacity-50 dark:text-red-400`}>
+            {busy && !target ? "Проверяю…" : "Передать полномочия"}
+          </button>
+        </form>
+        {error && (
+          <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-400">
+            {error}
+          </p>
+        )}
+      </div>
+      {target && <TransferDialog email={target} busy={busy} onConfirm={transfer} onCancel={() => setTarget(null)} />}
+    </Section>
+  );
+}
+
+function TransferDialog({
+  email,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  email: string;
+  busy: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onCancel();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [busy, onCancel]);
+
+  return (
+    <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/40 p-4" onClick={() => !busy && onCancel()}>
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="transfer-title"
+        aria-describedby="transfer-text"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-2xl bg-white p-5 text-zinc-900 shadow-xl dark:bg-zinc-900 dark:text-zinc-100"
+      >
+        <h2 id="transfer-title" className="text-lg font-semibold">
+          Вы уверены?
+        </h2>
+        <div id="transfer-text" className="mt-2 space-y-2 text-sm">
+          <p>
+            Полномочия управляющего получит <strong className="break-all">{email}</strong>.
+          </p>
+          <p>Вы сразу потеряете доступ к этой странице. Вернуть его сможет только новый управляющий.</p>
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <button autoFocus onClick={onCancel} disabled={busy} className={ghost}>
+            Отмена
+          </button>
+          <button onClick={onConfirm} disabled={busy} className="rounded-lg bg-red-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">
+            {busy ? "Передаю…" : "Да, передать"}
           </button>
         </div>
       </div>
-    </Section>
+    </div>
   );
 }
