@@ -1,3 +1,4 @@
+import { unitsToMinutes } from "./config";
 import type { Dictionary } from "./i18n";
 
 /** Ответ функции translation_status из базы. */
@@ -33,7 +34,7 @@ export function blockedMessage(reason: TranslationStatus["reason"], t: Dictionar
   }
 }
 
-/** Сколько переводов уже потрачено за всё время, по источникам. */
+/** Сколько шагов по 2 минуты уже потрачено за всё время, по источникам. */
 export type UsedUnits = { trial: number; pack: number };
 
 /** Остаток одного вида, в минутах записи. total = null, пока неизвестно, из скольки. */
@@ -42,9 +43,6 @@ export type MinuteRow = { left: number; total: number | null } & (
   | { kind: "pass"; until: string }
 );
 
-/** 1 перевод = 2 минуты записи. */
-const UNIT_MINUTES = 2;
-
 /** Остатки для меню аккаунта, в порядке списания. Пусто, если минут нет и не было. */
 export function minuteRows(s: TranslationStatus | null, used: UsedUnits | null): MinuteRow[] {
   if (!s) return [];
@@ -52,13 +50,13 @@ export function minuteRows(s: TranslationStatus | null, used: UsedUnits | null):
   const dailyTotal = s.daily_free_units ?? 0;
   if (dailyTotal > 0) {
     const left = Math.max(0, dailyTotal - (s.daily_used_today ?? 0));
-    rows.push({ kind: "daily", left: left * UNIT_MINUTES, total: dailyTotal * UNIT_MINUTES });
+    rows.push({ kind: "daily", left: unitsToMinutes(left), total: unitsToMinutes(dailyTotal) });
   }
   // Бесплатные и пакет: в базе хранится только остаток, поэтому всего = остаток + потрачено.
   const balance = (kind: "trial" | "pack", left: number): MinuteRow => ({
     kind,
-    left: left * UNIT_MINUTES,
-    total: used ? (left + used[kind]) * UNIT_MINUTES : null,
+    left: unitsToMinutes(left),
+    total: used ? unitsToMinutes(left + used[kind]) : null,
   });
   const trial = balance("trial", s.trial_remaining ?? 0);
   const pack = balance("pack", s.pack_balance ?? 0);
@@ -66,7 +64,7 @@ export function minuteRows(s: TranslationStatus | null, used: UsedUnits | null):
   if (s.pass_until && new Date(s.pass_until) > new Date()) {
     const cap = s.pass_daily_cap ?? 100;
     const left = Math.max(0, cap - (s.pass_used_today ?? 0));
-    rows.push({ kind: "pass", until: s.pass_until, left: left * UNIT_MINUTES, total: cap * UNIT_MINUTES });
+    rows.push({ kind: "pass", until: s.pass_until, left: unitsToMinutes(left), total: unitsToMinutes(cap) });
   }
   if (pack.left) rows.push(pack);
   // Всё израсходовано: показываем «0 из N», а не пустое место.

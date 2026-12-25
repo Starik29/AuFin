@@ -133,7 +133,7 @@ async function processPart(
   recordingId: string,
   clientSeconds: number,
 ): Promise<Response> {
-  // Хватает ли переводов на эту часть и не превышены ли 30 минут.
+  // Хватает ли минут на эту часть и не превышены ли 30 минут.
   const { data: precheck, error: precheckError } = await supabase.rpc("recording_precheck", {
     p_recording_id: recordingId,
     p_seconds: clientSeconds,

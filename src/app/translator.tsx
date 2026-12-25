@@ -256,7 +256,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  // Баланс переводов: загружаем при входе.
+  // Остаток минут: загружаем при входе.
   useEffect(() => {
     getSupabase()
       .rpc("translation_status")
@@ -396,7 +396,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
             }));
           }
         } else if (result.kind === "stop") {
-          // Переводы закончились или достигнут предел: останавливаем запись, переведённое остаётся.
+          // Минуты закончились или достигнут предел: останавливаем запись, переведённое остаётся.
           rec.current.aborted = true;
           flash(result.message, 6000);
           stopRecording();
