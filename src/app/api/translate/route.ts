@@ -79,6 +79,60 @@ export async function POST(request: Request) {
   const rawSeconds = Number(form.get("seconds"));
   const clientSeconds = Number.isFinite(rawSeconds) && rawSeconds > 0 ? rawSeconds : 0;
 
+  // Один запрос за раз на пользователя и не больше 12 в минуту. Без этого
+  // параллельные запросы проходили проверку баланса до того, как первый из них
+  // списал перевод, и один оставшийся перевод можно было потратить много раз.
+  const slot = await acquireSlot(supabase);
+  if (slot instanceof Response) return slot;
+  try {
+    return await processPart(supabase, form, audio, recordingId, clientSeconds);
+  } finally {
+    // У администратора слота нет (token = null).
+    if (slot.token) {
+      const { error } = await supabase.rpc("end_translation", { p_token: slot.token });
+      if (error) console.error("end_translation failed", error);
+    }
+  }
+}
+
+type Supabase = Awaited<ReturnType<typeof createSupabaseServer>>;
+
+/** Сколько ждать, пока закончится предыдущая часть того же пользователя. */
+const SLOT_WAIT_MS = 25_000;
+const SLOT_POLL_MS = 1_000;
+
+/**
+ * Занимает слот пользователя. Возвращает ответ с ошибкой или токен слота.
+ * Токен знает только сервер: освободить слот можно только с ним.
+ */
+async function acquireSlot(supabase: Supabase): Promise<Response | { token: string | null }> {
+  const deadline = Date.now() + SLOT_WAIT_MS;
+  for (;;) {
+    const { data, error } = await supabase.rpc("begin_translation");
+    if (error) {
+      console.error("begin_translation failed", error);
+      return fail(500, "balance_failed");
+    }
+    if (data?.allowed) return { token: typeof data.token === "string" ? data.token : null };
+    if (data?.reason === "rate_limited") {
+      const response = fail(429, "rate_limited");
+      response.headers.set("Retry-After", String(data.retry_after ?? 60));
+      return response;
+    }
+    if (data?.reason !== "busy" || Date.now() + SLOT_POLL_MS > deadline) {
+      return fail(429, "busy");
+    }
+    await new Promise((resolve) => setTimeout(resolve, SLOT_POLL_MS));
+  }
+}
+
+async function processPart(
+  supabase: Supabase,
+  form: FormData,
+  audio: Blob,
+  recordingId: string,
+  clientSeconds: number,
+): Promise<Response> {
   // Хватает ли переводов на эту часть и не превышены ли 30 минут.
   const { data: precheck, error: precheckError } = await supabase.rpc("recording_precheck", {
     p_recording_id: recordingId,
