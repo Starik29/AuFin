@@ -53,6 +53,19 @@ export const en: Dictionary = {
     hidden:
       "Recording stopped: the app was minimised or the screen was locked. Translating what was recorded.",
   },
+  feedback: {
+    title: "Feedback",
+    close: "Close",
+    placeholder: "What do you like, what doesn't work, what is missing?",
+    label: "Your feedback",
+    privacy: "We will see your account's email address with your feedback so that we can reply. Recordings and translations are not sent.",
+    send: "Send",
+    sending: "Sending…",
+    thanks: "Thank you! Your feedback has been sent.",
+    errorLimit: "You have sent a lot of feedback in the last 24 hours. Try again later.",
+    errorTooLong: (n) => `Your feedback is too long: the maximum is ${n} characters.`,
+    errorOther: "Couldn't send your feedback. Try again.",
+  },
   settings: {
     title: "Settings",
     done: "Done",
