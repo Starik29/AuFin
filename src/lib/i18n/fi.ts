@@ -54,6 +54,7 @@ export const fi: Dictionary = {
   account: {
     title: "Tili",
     minutesLeft: "Minuutteja jäljellä",
+    headerLeft: (minutes) => `Jäljellä ${minutes} min`,
     daily: "Tänään",
     trial: "Ilmaiset",
     pack: "Paketti",

@@ -40,6 +40,8 @@
   with minutes left "X из Y", settings, feedback, sign-out and, for the manager,
   "Управление". Items are disabled while recording. Trial and pack totals =
   balance + minutes used from that source (translation_status; no total is stored).
+- Chat header: first row = name, total minutes left (headerBalance: sum of all
+  sources usable now), avatar; second row = "Копировать" and "Очистить".
 - Accounts: open sign-up for anyone (Supabase Auth, email + password, email
   confirmation required). Pages: /signup, /login, /forgot-password,
   /reset-password; email links land on /auth/confirm (token_hash or PKCE code).

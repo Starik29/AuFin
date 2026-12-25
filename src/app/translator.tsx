@@ -24,7 +24,7 @@ import {
   SEGMENT_MIN_SECONDS,
   SEGMENT_SHORT_PAUSE_SECONDS,
 } from "@/lib/config";
-import { blockedMessage, type TranslationStatus } from "@/lib/status";
+import { blockedMessage, headerBalance, type TranslationStatus } from "@/lib/status";
 import { getSupabase } from "@/lib/supabase/client";
 import { supabaseConfigured } from "@/lib/supabase/env";
 import type { ApiErrorCode } from "@/lib/i18n";
@@ -703,31 +703,36 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         <SettingsDialog settings={settings} onChange={changeSettings} onClose={() => setSettingsOpen(false)} />
       )}
       <Feedback open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
-      <header className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
-        <h1 className="text-lg font-semibold">
-          AuFin{" "}
-          <span className="hidden font-normal text-zinc-500 sm:inline">
-            {settings.translate ? `FI → ${findLanguage(settings.target).short}` : "FI"}
-          </span>
-        </h1>
-        <div className="flex min-w-0 items-center gap-1 whitespace-nowrap text-sm">
-          <div className="flex min-w-0 flex-wrap justify-end gap-1">
-            <button onClick={copyAll} disabled={!messages.length} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
-              {t.chat.copy}
-            </button>
-            <button onClick={clearChat} disabled={!messages.length || busy} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
-              {t.chat.clear}
-            </button>
+      <header className="border-b border-zinc-200 px-4 pb-1.5 pt-3 dark:border-zinc-800">
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="text-lg font-semibold">
+            AuFin{" "}
+            <span className="hidden font-normal text-zinc-500 sm:inline">
+              {settings.translate ? `FI → ${findLanguage(settings.target).short}` : "FI"}
+            </span>
+          </h1>
+          <div className="flex min-w-0 items-center gap-1 text-sm">
+            <span className="min-w-0 text-right font-medium tabular-nums text-zinc-600 dark:text-zinc-300">
+              {headerBalance(status, t)}
+            </span>
+            <AccountMenu
+              email={email}
+              status={status}
+              onStatus={setStatus}
+              busy={busy}
+              onSettings={() => setSettingsOpen(true)}
+              onFeedback={() => setFeedbackOpen(true)}
+              onLogout={onLogout}
+            />
           </div>
-          <AccountMenu
-            email={email}
-            status={status}
-            onStatus={setStatus}
-            busy={busy}
-            onSettings={() => setSettingsOpen(true)}
-            onFeedback={() => setFeedbackOpen(true)}
-            onLogout={onLogout}
-          />
+        </div>
+        <div className="-mx-2 mt-1 flex flex-wrap justify-end gap-1 text-sm">
+          <button onClick={copyAll} disabled={!messages.length} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
+            {t.chat.copy}
+          </button>
+          <button onClick={clearChat} disabled={!messages.length || busy} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
+            {t.chat.clear}
+          </button>
         </div>
       </header>
 

@@ -53,6 +53,7 @@ export const ru = {
   account: {
     title: "Аккаунт",
     minutesLeft: "Осталось минут",
+    headerLeft: (minutes: number) => `Осталось ${minutes} мин`,
     daily: "На сегодня",
     trial: "Бесплатные",
     pack: "Пакет",
