@@ -58,7 +58,11 @@
 - Long recordings: up to 30 minutes. The browser cuts the recording into parts
   at pauses between 1:50 and 2:00 (hard cut at 2:00 if no pause; src/lib/config.ts) and sends them in order; each
   part's text is appended live to the same chat message.
-- Billing: 1 translation = every started 2 minutes of one recording
+- Everything users and the manager see (balances, limits, charges, messages) is in
+  MINUTES only; never "N переводов". The database stores 2-minute steps ("units":
+  *_units, trial_remaining, pack_balance, pass_daily_cap); convert with
+  unitsToMinutes / minutesToUnits (src/lib/config.ts).
+- Billing: 2 minutes for every started 2 minutes of one recording
   (table recordings; units = ceil(total_seconds / 120)).
 - Speech-to-text: OpenAI (check current transcribe model, older ones are being retired).
 - Translation: Anthropic Claude.
@@ -82,17 +86,17 @@
   needs a redeploy; pushing an empty commit to `main` triggers one.
 
 ## Monetisation (planned)
-- 5 free trial translations per account, once (not per day).
+- 10 free trial minutes per account, once (not per day).
 - Then one-time purchases via Stripe Checkout (cards, Apple/Google Pay, MobilePay;
   MobilePay has no recurring payments, so no subscriptions):
-  - translation packs (e.g. 20 / 100 translations, no expiry);
-  - time passes (e.g. 1 day / 1 week): 100 translations per calendar day
+  - minute packs (e.g. 40 / 200 minutes, no expiry);
+  - time passes (e.g. 1 day / 1 week): 200 minutes per calendar day
     (Europe/Helsinki) for ANY pass, no total cap for the period
     (profiles.pass_until + pass_daily_cap). Packs have no daily limit.
-- Spend order per translation: daily free (promo) -> free trial -> active pass -> pack balance.
+- Spend order per 2 minutes: daily free (promo) -> free trial -> active pass -> pack balance.
 - Out-of-credits messages (translation_status.reason):
-  - trial_used_up -> "Закончились бесплатные переводы" (owner's wording)
-  - paid_used_up  -> "Закончились купленные переводы"
+  - trial_used_up -> "Закончились бесплатные минуты"
+  - paid_used_up  -> "Закончились купленные минуты"
   - pass_daily_limit -> "Исчерпан дневной лимит пропуска..."
   - daily_free_limit, blocked (manager can block accounts)
 - Owner: Finnish toiminimi, VAT-exempt (< EUR 20k). Vercel must move to Pro

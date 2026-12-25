@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { minutesToUnits, unitsToMinutes } from "@/lib/config";
 import { getSupabase } from "@/lib/supabase/client";
 
 type Overview = {
@@ -45,8 +46,8 @@ type Account = {
 
 type FeedbackItem = { id: number; created_at: string; message: string; is_read: boolean; email: string };
 
-/** 1 перевод = 2 минуты записи. */
-const min = (units: number) => units * 2;
+/** На этой странице всё в минутах, в базе — шаги по 2 минуты. */
+const min = unitsToMinutes;
 
 const SOURCE_NAMES: Record<string, string> = {
   daily: "суточные бесплатные",
@@ -377,7 +378,7 @@ function AccountRow({
     a.daily_free_units > 0 && `сутки: ${min(a.daily_free_units - a.daily_used_today)} из ${min(a.daily_free_units)} мин`,
     a.trial_remaining > 0 && `разовые: ${min(a.trial_remaining)} мин`,
     passActive && `пропуск до ${formatDate(a.pass_until)}`,
-    a.pack_balance > 0 && `пакет: ${a.pack_balance} пер.`,
+    a.pack_balance > 0 && `пакет: ${min(a.pack_balance)} мин`,
   ].filter(Boolean);
 
   return (
@@ -396,7 +397,7 @@ function AccountRow({
           Сегодня {min(a.units_today)} мин · всего {min(a.units_total)} мин · вход: {formatDate(a.last_sign_in_at)} · создан:{" "}
           {formatDate(a.created_at)}
         </div>
-        <div className="mt-0.5 text-xs text-zinc-500">{balance.join(" · ") || (a.is_admin ? "" : "переводов нет")}</div>
+        <div className="mt-0.5 text-xs text-zinc-500">{balance.join(" · ") || (a.is_admin ? "" : "минут нет")}</div>
       </button>
       {open && <AccountEditor a={a} isMe={isMe} onSaved={onSaved} flash={flash} />}
     </div>
@@ -406,7 +407,7 @@ function AccountRow({
 function AccountEditor({ a, isMe, onSaved, flash }: { a: Account; isMe: boolean; onSaved: () => void; flash: (t: string) => void }) {
   const [daily, setDaily] = useState(String(min(a.daily_free_units)));
   const [trial, setTrial] = useState(String(min(a.trial_remaining)));
-  const [pack, setPack] = useState(String(a.pack_balance));
+  const [pack, setPack] = useState(String(min(a.pack_balance)));
   const [passDays, setPassDays] = useState("");
   const [unlimited, setUnlimited] = useState(a.is_admin);
   const [blocked, setBlocked] = useState(a.is_blocked);
@@ -418,7 +419,7 @@ function AccountEditor({ a, isMe, onSaved, flash }: { a: Account; isMe: boolean;
     const num = (v: string) => Math.max(0, Math.floor(Number(v) || 0));
     if (num(daily) !== min(a.daily_free_units)) changes.daily_minutes = num(daily);
     if (num(trial) !== min(a.trial_remaining)) changes.trial_minutes = num(trial);
-    if (num(pack) !== a.pack_balance) changes.pack_units = num(pack);
+    if (num(pack) !== min(a.pack_balance)) changes.pack_units = minutesToUnits(num(pack));
     if (passDays.trim() !== "") changes.pass_days = num(passDays);
     if (unlimited !== a.is_admin) changes.is_admin = unlimited;
     if (blocked !== a.is_blocked) changes.is_blocked = blocked;
@@ -450,7 +451,7 @@ function AccountEditor({ a, isMe, onSaved, flash }: { a: Account; isMe: boolean;
         <input className={input} inputMode="numeric" value={trial} onChange={(e) => setTrial(e.target.value)} />
       </label>
       <label className={label}>
-        Пакет (переводов, 1 = 2 мин)
+        Минуты пакета (остаток)
         <input className={input} inputMode="numeric" value={pack} onChange={(e) => setPack(e.target.value)} />
       </label>
       <label className={label}>
@@ -482,7 +483,7 @@ function AccountEditor({ a, isMe, onSaved, flash }: { a: Account; isMe: boolean;
 
 function Settings({ o, flash, onChanged }: { o: Overview; flash: (t: string) => void; onChanged: () => void }) {
   const [trialNew, setTrialNew] = useState(String(min(o.settings.trial_units_new)));
-  const [passCap, setPassCap] = useState(String(o.settings.pass_daily_cap));
+  const [passCap, setPassCap] = useState(String(min(o.settings.pass_daily_cap)));
   const [resetHour, setResetHour] = useState(o.settings.daily_reset_hour);
   const [saving, setSaving] = useState(false);
 
@@ -491,7 +492,7 @@ function Settings({ o, flash, onChanged }: { o: Overview; flash: (t: string) => 
     const tn = Math.max(0, Math.floor(Number(trialNew) || 0));
     const pc = Math.max(1, Math.floor(Number(passCap) || 1));
     if (tn !== min(o.settings.trial_units_new)) changes.trial_minutes_new = tn;
-    if (pc !== o.settings.pass_daily_cap) changes.pass_daily_cap = pc;
+    if (pc !== min(o.settings.pass_daily_cap)) changes.pass_daily_cap = minutesToUnits(pc);
     if (resetHour !== o.settings.daily_reset_hour) changes.daily_reset_hour = resetHour;
     if (!Object.keys(changes).length) {
       flash("Ничего не изменено.");
@@ -517,7 +518,7 @@ function Settings({ o, flash, onChanged }: { o: Overview; flash: (t: string) => 
           <input className={input} inputMode="numeric" value={trialNew} onChange={(e) => setTrialNew(e.target.value)} />
         </label>
         <label className={label}>
-          Дневной лимит пропуска (переводов, для всех)
+          Минут в день по пропуску (для всех)
           <input className={input} inputMode="numeric" value={passCap} onChange={(e) => setPassCap(e.target.value)} />
         </label>
         <label className={label}>
@@ -533,7 +534,7 @@ function Settings({ o, flash, onChanged }: { o: Overview; flash: (t: string) => 
         <p className="text-xs text-zinc-500 sm:col-span-3">
           Время обнуления действует для суточных бесплатных минут и дневного лимита пропусков. Следующее обнуление:{" "}
           {formatDate(o.next_reset)}. Бесплатные минуты новым аккаунтам — только для тех, кто зарегистрируется после
-          изменения.
+          изменения. Минуты списываются по 2, поэтому нечётное число округляется вверх.
         </p>
         <div className="sm:col-span-3">
           <button onClick={save} disabled={saving} className={button}>

@@ -26,7 +26,7 @@ function rowTitle(row: MinuteRow, t: Dictionary): string {
   return t.account.pass(until);
 }
 
-/** Сколько переводов уже потрачено из бесплатных и из пакета (нужно для «из скольки»). */
+/** Сколько минут (в шагах по 2) уже потрачено из бесплатных и из пакета (нужно для «из скольки»). */
 async function loadUsedUnits(): Promise<UsedUnits | null> {
   const count = (source: "trial" | "pack") =>
     getSupabase().from("usage_events").select("id", { count: "exact", head: true }).eq("source", source);

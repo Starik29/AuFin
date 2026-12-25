@@ -8,5 +8,12 @@ export const MAX_AUDIO_BYTES = 4 * 1024 * 1024;
 export const SEGMENT_MIN_SECONDS = 110; // 1:50
 export const SEGMENT_MAX_SECONDS = 120; // 2:00
 
-/** 1 перевод = каждые начатые 2 минуты одной записи. */
-export const SECONDS_PER_TRANSLATION = 120;
+/**
+ * Пользователю и управляющему всё показываем в минутах. В базе остатки и списания
+ * хранятся в шагах (поля *_units, pack_balance, pass_daily_cap):
+ * 1 шаг = каждые начатые 2 минуты одной записи.
+ */
+export const UNIT_MINUTES = 2;
+export const unitsToMinutes = (units: number) => units * UNIT_MINUTES;
+/** Нечётные минуты округляются вверх, как и в функциях базы. */
+export const minutesToUnits = (minutes: number) => Math.ceil(minutes / UNIT_MINUTES);
