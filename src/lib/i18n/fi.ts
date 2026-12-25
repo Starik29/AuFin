@@ -4,7 +4,7 @@ export const fi: Dictionary = {
   locale: "fi-FI",
   interfaceLanguage: "Käyttöliittymän kieli",
   welcome: {
-    lead: "Sano lause alkuperäiskielellä, niin saat tekstin ja sen käännöksen.",
+    lead: "Sano lause, niin saat tekstin ja sen käännöksen.",
     free: "10 ilmaista minuuttia rekisteröitymisen jälkeen.",
     signup: "Rekisteröidy",
     login: "Kirjaudu sisään",
