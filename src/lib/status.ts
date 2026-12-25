@@ -33,40 +33,43 @@ export function blockedMessage(reason: TranslationStatus["reason"], t: Dictionar
   }
 }
 
-function formatDate(iso: string, locale: string): string {
-  return new Date(iso).toLocaleString(locale, {
-    day: "2-digit",
-    month: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
+/** Сколько переводов уже потрачено за всё время, по источникам. */
+export type UsedUnits = { trial: number; pack: number };
+
+/** Остаток одного вида, в минутах записи. total = null, пока неизвестно, из скольки. */
+export type MinuteRow = { left: number; total: number | null } & (
+  | { kind: "daily" | "trial" | "pack" }
+  | { kind: "pass"; until: string }
+);
+
+/** 1 перевод = 2 минуты записи. */
+const UNIT_MINUTES = 2;
+
+/** Остатки для меню аккаунта, в порядке списания. Пусто, если минут нет и не было. */
+export function minuteRows(s: TranslationStatus | null, used: UsedUnits | null): MinuteRow[] {
+  if (!s) return [];
+  const rows: MinuteRow[] = [];
+  const dailyTotal = s.daily_free_units ?? 0;
+  if (dailyTotal > 0) {
+    const left = Math.max(0, dailyTotal - (s.daily_used_today ?? 0));
+    rows.push({ kind: "daily", left: left * UNIT_MINUTES, total: dailyTotal * UNIT_MINUTES });
+  }
+  // Бесплатные и пакет: в базе хранится только остаток, поэтому всего = остаток + потрачено.
+  const balance = (kind: "trial" | "pack", left: number): MinuteRow => ({
+    kind,
+    left: left * UNIT_MINUTES,
+    total: used ? (left + used[kind]) * UNIT_MINUTES : null,
   });
-}
-
-/** Короткая строка с остатком для шапки. */
-export function balanceLabel(s: TranslationStatus | null, t: Dictionary): string {
-  if (!s) return "";
-  if (s.is_admin) return t.status.unlimited;
-  const parts: string[] = [];
-  if ((s.daily_free_units ?? 0) > 0) {
-    const left = Math.max(0, (s.daily_free_units ?? 0) - (s.daily_used_today ?? 0)) * 2;
-    parts.push(t.status.today(left, (s.daily_free_units ?? 0) * 2));
-  }
-  if (s.trial_remaining) parts.push(t.status.trial(s.trial_remaining));
+  const trial = balance("trial", s.trial_remaining ?? 0);
+  const pack = balance("pack", s.pack_balance ?? 0);
+  if (trial.left) rows.push(trial);
   if (s.pass_until && new Date(s.pass_until) > new Date()) {
-    parts.push(t.status.pass(formatDate(s.pass_until, t.locale), s.pass_used_today ?? 0, s.pass_daily_cap ?? 100));
+    const cap = s.pass_daily_cap ?? 100;
+    const left = Math.max(0, cap - (s.pass_used_today ?? 0));
+    rows.push({ kind: "pass", until: s.pass_until, left: left * UNIT_MINUTES, total: cap * UNIT_MINUTES });
   }
-  if (s.pack_balance) parts.push(t.status.pack(s.pack_balance));
-  return parts.join(" · ") || t.status.none;
-}
-
-/** Примерно сколько минут записи осталось (1 перевод = 2 минуты). null — без лимита. */
-export function minutesLeft(s: TranslationStatus | null): number | null {
-  if (!s) return 0;
-  if (s.is_admin) return null;
-  let units = (s.trial_remaining ?? 0) + (s.pack_balance ?? 0);
-  units += Math.max(0, (s.daily_free_units ?? 0) - (s.daily_used_today ?? 0));
-  if (s.pass_until && new Date(s.pass_until) > new Date()) {
-    units += Math.max(0, (s.pass_daily_cap ?? 100) - (s.pass_used_today ?? 0));
-  }
-  return units * 2;
+  if (pack.left) rows.push(pack);
+  // Всё израсходовано: показываем «0 из N», а не пустое место.
+  if (rows.length === 0) rows.push(...[trial, pack].filter((row) => row.total));
+  return rows;
 }
