@@ -18,7 +18,7 @@ export const en: Dictionary = {
     admin: "Manage",
     buySoon: "Packs and passes will be available to buy soon.",
     offlineBanner: "No internet connection. Recording and translation are unavailable; your chat is saved.",
-    emptySpeak: "Tap the microphone and speak in the original language.",
+    emptySpeak: "Tap the microphone and speak.",
     emptyLive: "The translation appears as you record.",
     emptyLimits: "Record up to 30 minutes. Each started minute of recording uses 1 minute.",
     translatingMore: "Translating the next part…",

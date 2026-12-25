@@ -8,7 +8,7 @@ import ServiceWorkerRegister from "./sw-register";
 export const metadata: Metadata = {
   appleWebApp: { capable: true, title: "AuFin", statusBarStyle: "default" },
   title: "AuFin — голосовой переводчик",
-  description: "Запишите речь на языке оригинала и получите текст с переводом на русский",
+  description: "Запишите речь и получите текст с переводом",
 };
 
 export const viewport: Viewport = {
