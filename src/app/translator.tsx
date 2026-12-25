@@ -26,6 +26,10 @@ import {
 import { balanceLabel, blockedMessage, minutesLeft, type TranslationStatus } from "@/lib/status";
 import { getSupabase } from "@/lib/supabase/client";
 import { supabaseConfigured } from "@/lib/supabase/env";
+import type { ApiErrorCode } from "@/lib/i18n";
+import { currentT, FONTS, useT, useUiSettings, type FontChoice } from "@/lib/ui-settings";
+import { FontSettings } from "./font-settings";
+import { LanguageSwitcher } from "./language-switcher";
 import { DEFAULT_TARGET, findLanguage, TARGET_LANGUAGES, type TargetCode } from "@/lib/languages";
 
 type Message = {
@@ -66,7 +70,7 @@ function readSettings(): Settings {
   }
 }
 
-/** Показывать ли финский текст сообщения. */
+/** Показывать ли оригинальный (финский) текст сообщения. */
 function showsFinnish(m: Message, settings: Settings): boolean {
   return Boolean(m.finnish) && (settings.showFinnish || !m.translation);
 }
@@ -80,6 +84,10 @@ function messageToText(m: Message, settings: Settings): string {
 
 /** Подсказка про «Не беспокоить» скрыта навсегда (localStorage). */
 const DND_TIP_KEY = "aufin.dndTipHidden";
+
+function textStyle({ font, size }: FontChoice): React.CSSProperties {
+  return { fontFamily: FONTS[font], fontSize: size, lineHeight: 1.5 };
+}
 
 function pickMimeType(): string | undefined {
   if (typeof MediaRecorder === "undefined") return undefined;
@@ -116,6 +124,7 @@ function stopRecorder(recorder: MediaRecorder) {
 }
 
 export default function Translator() {
+  const t = useT();
   // undefined: ещё проверяем вход; null: не вошёл.
   const [user, setUser] = useState<User | null | undefined>(supabaseConfigured ? undefined : null);
 
@@ -130,7 +139,7 @@ export default function Translator() {
   if (!supabaseConfigured) {
     return (
       <main className="flex flex-1 items-center justify-center p-6 text-center text-zinc-500">
-        Не настроено подключение к Supabase: проверьте переменные в Vercel.
+        {t.welcome.notConfigured}
       </main>
     );
   }
@@ -148,19 +157,21 @@ export default function Translator() {
 }
 
 function Welcome() {
+  const t = useT();
   return (
-    <main className="flex flex-1 items-center justify-center p-6">
-      <div className="flex w-full max-w-sm flex-col gap-4 text-center">
+    <main className="flex flex-1 flex-col items-center p-6">
+      <LanguageSwitcher className="self-end rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900" />
+      <div className="my-auto flex w-full max-w-sm flex-col gap-4 text-center">
         <h1 className="text-3xl font-semibold">AuFin</h1>
         <p className="text-lg text-zinc-600 dark:text-zinc-400">
-          Скажите фразу по-фински и получите текст с переводом на русский.
+          {t.welcome.lead}
         </p>
-        <p className="text-sm text-zinc-500">5 переводов бесплатно после регистрации.</p>
+        <p className="text-sm text-zinc-500">{t.welcome.free}</p>
         <Link href="/signup" className="rounded-xl bg-zinc-900 py-3 text-lg font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
-          Зарегистрироваться
+          {t.welcome.signup}
         </Link>
         <Link href="/login" className="rounded-xl border border-zinc-300 py-3 text-lg font-medium dark:border-zinc-700">
-          Войти
+          {t.welcome.login}
         </Link>
       </div>
     </main>
@@ -178,6 +189,8 @@ type PartResult =
   | { kind: "error"; message: string };
 
 function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
+  const t = useT();
+  const { fonts } = useUiSettings();
   const online = useOnline();
   const [messages, setMessages] = useState<Message[]>([]);
   const [phase, setPhase] = useState<Phase>("idle");
@@ -303,24 +316,26 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         const res = await fetch("/api/translate", { method: "POST", body: form });
         if (res.status === 401) {
           onLogout();
-          return { kind: "stop", message: "Войдите в аккаунт." };
+          return { kind: "stop", message: currentT().api.sign_in };
         }
         const data = (await res.json()) as {
           finnish?: string;
           translation?: string;
           error?: string;
+          code?: ApiErrorCode;
           status?: TranslationStatus;
         };
+        const errorText = (data.code && currentT().api[data.code]) || data.error;
         if (res.status === 402) {
-          return { kind: "stop", message: blockedMessage(data.status?.reason ?? null), status: data.status };
+          return { kind: "stop", message: blockedMessage(data.status?.reason ?? null, currentT()), status: data.status };
         }
         if (res.status === 413 && data.error === "too_long") {
-          return { kind: "stop", message: "Достигнут максимум записи: 30 минут.", status: data.status };
+          return { kind: "stop", message: currentT().chat.maxReached, status: data.status };
         }
-        if (!res.ok) return { kind: "error", message: data.error || "Ошибка сервера." };
-        return { kind: "ok", finnish: data.finnish ?? "", translation: data.translation ?? "", error: data.error, status: data.status };
+        if (!res.ok) return { kind: "error", message: errorText || currentT().chat.serverError };
+        return { kind: "ok", finnish: data.finnish ?? "", translation: data.translation ?? "", error: errorText, status: data.status };
       } catch {
-        return { kind: "error", message: "Нет связи с сервером." };
+        return { kind: "error", message: currentT().chat.noServer };
       }
     },
     [onLogout],
@@ -330,7 +345,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     const r = rec.current;
     if (r.stopping && r.inFlight === 0 && !r.recorder) {
       if (!r.gotText && !r.gotError && !r.aborted) {
-        setNotice("Речь не распознана. Попробуйте говорить ближе к микрофону.");
+        setNotice(currentT().chat.noSpeech);
         setTimeout(() => setNotice(""), 5000);
       }
       updateMessage(r.messageId, (m) => ({ ...m, pending: false }));
@@ -358,7 +373,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       const r = rec.current;
       if (blob.size < 1000 || partSeconds < 0.5 || r.aborted) return;
       if (blob.size > MAX_AUDIO_BYTES) {
-        flash("Часть записи слишком большая, пропущена.");
+        flash(currentT().chat.partTooBig);
         return;
       }
       r.inFlight += 1;
@@ -374,7 +389,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
               ...m,
               finnish: [m.finnish, result.finnish].filter(Boolean).join(" "),
               translation: [m.translation, result.translation].filter(Boolean).join(" "),
-              error: result.translation || !rec.current.translate ? m.error : result.error || "Часть не переведена.",
+              error: result.translation || !rec.current.translate ? m.error : result.error || currentT().chat.partFailed,
             }));
           }
         } else if (result.kind === "stop") {
@@ -487,7 +502,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     const total = (now - r.startedAt) / 1000;
     setSeconds(total);
     if (total >= MAX_RECORDING_SECONDS) {
-      flash("Достигнут максимум записи: 30 минут.", 5000);
+      flash(currentT().chat.maxReached, 5000);
       stopRecording();
       return;
     }
@@ -508,22 +523,22 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
 
   async function start() {
     if (blocked) {
-      flash(blockedMessage(status?.reason ?? null), 5000);
+      flash(blockedMessage(status?.reason ?? null, currentT()), 5000);
       return;
     }
     if (!navigator.onLine) {
-      flash("Нет подключения к интернету.");
+      flash(currentT().chat.noInternet);
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      flash("Этот браузер не умеет записывать звук.");
+      flash(currentT().chat.noRecorder);
       return;
     }
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch {
-      flash("Нет доступа к микрофону. Разрешите его в настройках браузера.");
+      flash(currentT().chat.noMic);
       return;
     }
 
@@ -542,7 +557,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     }
 
     const id = crypto.randomUUID();
-    const time = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+    const time = new Date().toLocaleTimeString(currentT().locale, { hour: "2-digit", minute: "2-digit" });
     const language = findLanguage(settings.target);
     setMessages((prev) => [
       ...prev,
@@ -577,7 +592,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     stream.getAudioTracks().forEach((t) =>
       t.addEventListener("ended", () => {
         if (rec.current.stream === stream && !rec.current.stopping) {
-          flash("Микрофон отключился. Записанное переводится.", 5000);
+          flash(currentT().chat.micLost, 5000);
           stopRecording();
         }
       }),
@@ -612,7 +627,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       const r = rec.current;
       if (!r.stream || r.stopping) return;
       if (document.visibilityState === "hidden") {
-        flash("Запись остановлена: приложение свернули или экран заблокировался. Записанное переводится.", 6000);
+        flash(currentT().chat.hidden, 6000);
         stopRecording();
       } else {
         void keepScreenOn();
@@ -636,15 +651,15 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
 
   async function copyAll() {
     if (!messages.length) return;
-    flash((await copyText(chatToText(messages, settings))) ? "Чат скопирован" : "Не удалось скопировать");
+    flash((await copyText(chatToText(messages, settings))) ? currentT().chat.copiedAll : currentT().chat.copyFailed);
   }
 
   async function copyOne(m: Message) {
-    flash((await copyText(messageToText(m, settings))) ? "Скопировано" : "Не удалось скопировать");
+    flash((await copyText(messageToText(m, settings))) ? currentT().chat.copied : currentT().chat.copyFailed);
   }
 
   function clearChat() {
-    if (messages.length && !confirm("Очистить чат? Переводы будут удалены.")) return;
+    if (messages.length && !confirm(currentT().chat.clearConfirm)) return;
     setMessages([]);
   }
 
@@ -662,25 +677,25 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       {settingsOpen && (
         <SettingsDialog settings={settings} onChange={changeSettings} onClose={() => setSettingsOpen(false)} />
       )}
-      <header className="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+      <header className="flex flex-wrap items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
         <h1 className="text-lg font-semibold">
           AuFin{" "}
           <span className="hidden font-normal text-zinc-500 sm:inline">
             {settings.translate ? `FI → ${findLanguage(settings.target).short}` : "FI"}
           </span>
         </h1>
-        <div className="flex gap-1 whitespace-nowrap text-sm">
+        <div className="flex flex-wrap gap-1 whitespace-nowrap text-sm">
           <button onClick={copyAll} disabled={!messages.length} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
-            Копировать
+            {t.chat.copy}
           </button>
           <button onClick={clearChat} disabled={!messages.length || busy} className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800">
-            Очистить
+            {t.chat.clear}
           </button>
           <button
             onClick={() => setSettingsOpen(true)}
             disabled={busy}
-            aria-label="Настройки"
-            title="Настройки"
+            aria-label={t.chat.settings}
+            title={t.chat.settings}
             className="rounded-lg px-2 py-1.5 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800"
           >
             <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -688,50 +703,50 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
               <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
             </svg>
           </button>
-          <button onClick={onLogout} disabled={busy} className="rounded-lg px-2 py-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800" title="Выйти">
-            Выйти
+          <button onClick={onLogout} disabled={busy} className="rounded-lg px-2 py-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800" title={t.chat.logout}>
+            {t.chat.logout}
           </button>
         </div>
       </header>
 
       <div className="flex items-center justify-between gap-2 border-b border-zinc-200 px-4 py-1.5 text-xs text-zinc-500 dark:border-zinc-800">
-        <span className="flex min-w-0 items-center gap-2">
+        <span className="flex min-w-min flex-1 items-center gap-2">
           {status?.is_manager && (
             <Link href="/admin" className="shrink-0 rounded-md bg-zinc-900 px-2 py-0.5 font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
-              Управление
+              {t.chat.admin}
             </Link>
           )}
-          <span className="truncate" title={email}>{email}</span>
+          <span className="w-0 flex-1 truncate" title={email}>{email}</span>
         </span>
-        <span className="whitespace-nowrap">
-          {balanceLabel(status)}
-          {left !== null && left > 0 && !onlyDaily && <span className="ml-1">(≈{left} мин)</span>}
+        <span className="min-w-0 text-right">
+          {balanceLabel(status, t)}
+          {left !== null && left > 0 && !onlyDaily && <span className="ml-1">{t.chat.approxMinutes(left)}</span>}
         </span>
       </div>
 
       {blocked && phase === "idle" && (
         <div role="alert" className="bg-zinc-100 px-4 py-3 text-center text-sm text-zinc-800 dark:bg-zinc-900 dark:text-zinc-200">
-          <p className="font-medium">{blockedMessage(status?.reason ?? null)}</p>
+          <p className="font-medium">{blockedMessage(status?.reason ?? null, t)}</p>
           {status?.reason !== "pass_daily_limit" && (
-            <p className="mt-1 text-zinc-500">Покупка пакетов и пропусков скоро будет доступна.</p>
+            <p className="mt-1 text-zinc-500">{t.chat.buySoon}</p>
           )}
         </div>
       )}
 
       {!online && (
         <div role="alert" className="bg-amber-100 px-4 py-2 text-center text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
-          Нет подключения к интернету. Запись и перевод недоступны, чат сохранён.
+          {t.chat.offlineBanner}
         </div>
       )}
 
       <main className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
         {messages.length === 0 && (
           <p className="mt-16 text-center text-zinc-500">
-            Нажмите на микрофон и говорите по-фински.
+            {t.chat.emptySpeak}
             <br />
-            Перевод появляется по ходу записи.
+            {t.chat.emptyLive}
             <br />
-            <span className="text-sm">До 30 минут; 1 перевод = каждые 2 минуты записи.</span>
+            <span className="text-sm">{t.chat.emptyLimits}</span>
           </p>
         )}
         {messages.map((m) => (
@@ -740,18 +755,24 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
               <span>{m.time}</span>
               {!m.pending && (
                 <button onClick={() => copyOne(m)} className="rounded px-2 py-0.5 hover:bg-zinc-200 dark:hover:bg-zinc-800">
-                  Копировать
+                  {t.chat.copy}
                 </button>
               )}
             </div>
             {showsFinnish(m, settings) && (
-              <p className={m.translation ? "text-zinc-600 dark:text-zinc-400" : "text-lg text-zinc-900 dark:text-zinc-100"}>
+              <p
+                style={textStyle(fonts.original)}
+                className={`break-words ${m.translation ? "text-zinc-600 dark:text-zinc-400" : "text-zinc-900 dark:text-zinc-100"}`}
+              >
                 <span className="mr-1 text-xs font-semibold text-zinc-500">FI</span>
                 {m.finnish}
               </p>
             )}
             {m.translation && (
-              <p className={`text-lg text-zinc-900 dark:text-zinc-100 ${showsFinnish(m, settings) ? "mt-2" : ""}`}>
+              <p
+                style={textStyle(fonts.translation)}
+                className={`break-words text-zinc-900 dark:text-zinc-100 ${showsFinnish(m, settings) ? "mt-2" : ""}`}
+              >
                 <span className="mr-1 text-xs font-semibold text-zinc-500">{m.lang ?? "RU"}</span>
                 {m.translation}
               </p>
@@ -760,9 +781,11 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
               <p className="mt-2 animate-pulse text-sm text-zinc-500">
                 {m.finnish
                   ? m.lang
-                    ? "Перевожу дальше…"
-                    : "Распознаю дальше…"
-                  : `Слушаю… ${m.lang ? "перевод" : "текст"} появится после остановки записи (при длинной записи — частями, примерно каждые 2 минуты).`}
+                    ? t.chat.translatingMore
+                    : t.chat.transcribingMore
+                  : m.lang
+                    ? t.chat.listeningTranslation
+                    : t.chat.listeningText}
               </p>
             )}
             {!m.pending && m.error && <p className="mt-2 text-sm text-red-600">{m.error}</p>}
@@ -775,12 +798,11 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         {showTip && (
           <div role="note" className="w-full rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">
             <p>
-              Совет: включите на телефоне режим «Не беспокоить», чтобы звонки и уведомления не прерывали запись и не
-              попадали в неё.
+              {t.chat.dndTip}
             </p>
             <div className="mt-1.5 flex justify-end gap-3 text-xs font-medium">
               <button onClick={() => setShowTip(false)} className="hover:underline">
-                Понятно
+                {t.chat.tipOk}
               </button>
               <button
                 onClick={() => {
@@ -791,7 +813,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
                 }}
                 className="hover:underline"
               >
-                Больше не показывать
+                {t.chat.tipNever}
               </button>
             </div>
           </div>
@@ -799,15 +821,15 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         <div className="min-h-5 text-center text-sm text-zinc-500" aria-live="polite">
           {notice ||
             (phase === "recording"
-              ? `Запись ${formatSeconds(seconds)} / ${formatSeconds(MAX_RECORDING_SECONDS)}`
+              ? t.chat.recording(formatSeconds(seconds), formatSeconds(MAX_RECORDING_SECONDS))
               : phase === "processing"
-                ? "Перевожу последнюю часть…"
+                ? t.chat.processing
                 : "")}
         </div>
         <button
           onClick={phase === "recording" ? stopRecording : start}
           disabled={phase === "processing" || ((!online || blocked) && phase !== "recording")}
-          aria-label={phase === "recording" ? "Остановить запись" : "Начать запись"}
+          aria-label={phase === "recording" ? t.chat.stop : t.chat.start}
           className={`flex h-20 w-20 items-center justify-center rounded-full text-white shadow-lg transition active:scale-95 disabled:opacity-50 ${
             phase === "recording" ? "animate-pulse bg-red-600" : "bg-zinc-900 dark:bg-zinc-100 dark:text-zinc-900"
           }`}
@@ -837,6 +859,7 @@ function SettingsDialog({
   onChange: (s: Settings) => void;
   onClose: () => void;
 }) {
+  const t = useT();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     document.addEventListener("keydown", onKey);
@@ -851,21 +874,25 @@ function SettingsDialog({
         aria-modal="true"
         aria-labelledby="settings-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-t-2xl bg-white px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-4 shadow-xl sm:rounded-2xl dark:bg-zinc-900"
+        className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-2xl bg-white px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-4 shadow-xl sm:rounded-2xl dark:bg-zinc-900"
       >
         <div className="mb-1 flex items-center justify-between">
           <h2 id="settings-title" className="text-lg font-semibold">
-            Настройки
+            {t.settings.title}
           </h2>
           <button onClick={onClose} className="rounded-lg px-2 py-1 text-sm text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800">
-            Готово
+            {t.settings.done}
           </button>
         </div>
         <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
           <label className={row}>
+            <span>{t.interfaceLanguage}</span>
+            <LanguageSwitcher className="rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900" />
+          </label>
+          <label className={row}>
             <span>
-              Перевод
-              <span className="block text-xs text-zinc-500">Если выключить, будет только финский текст.</span>
+              {t.settings.translation}
+              <span className="block text-xs text-zinc-500">{t.settings.translationHint}</span>
             </span>
             <input
               type="checkbox"
@@ -875,7 +902,7 @@ function SettingsDialog({
             />
           </label>
           <label className={`${row} ${settings.translate ? "" : "opacity-50"}`}>
-            <span>Язык перевода</span>
+            <span>{t.settings.target}</span>
             <select
               className="rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
               value={settings.target}
@@ -891,9 +918,9 @@ function SettingsDialog({
           </label>
           <label className={`${row} ${settings.translate ? "" : "opacity-50"}`}>
             <span>
-              Финский текст
+              {t.settings.original}
               <span className="block text-xs text-zinc-500">
-                {settings.translate ? "Показывать распознанный финский текст над переводом." : "Нужен, когда перевод выключен."}
+                {settings.translate ? t.settings.originalHint : t.settings.originalRequired}
               </span>
             </span>
             <input
@@ -905,9 +932,9 @@ function SettingsDialog({
             />
           </label>
         </div>
+        <FontSettings />
         <p className="mt-3 text-xs text-zinc-500">
-          Настройки сохраняются на этом устройстве. Язык и перевод применяются к новым записям; финский текст можно скрыть
-          и снова показать в любой момент. Стоимость записи от настроек не зависит.
+          {t.settings.note}
         </p>
       </div>
     </div>

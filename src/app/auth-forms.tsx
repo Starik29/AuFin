@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import type { Dictionary } from "@/lib/i18n";
+import { useT } from "@/lib/ui-settings";
 import { getSupabase } from "@/lib/supabase/client";
 
 const input =
@@ -13,24 +15,24 @@ const link = "text-zinc-900 underline underline-offset-4 dark:text-zinc-100";
 
 const MIN_PASSWORD = 8;
 
-function errorText(code: string | undefined, fallback: string): string {
+function errorText(t: Dictionary, code: string | undefined, fallback: string): string {
   switch (code) {
     case "invalid_credentials":
-      return "Неверная почта или пароль.";
+      return t.auth.errors.credentials;
     case "email_not_confirmed":
-      return "Почта не подтверждена. Откройте письмо и перейдите по ссылке.";
+      return t.auth.errors.notConfirmed;
     case "user_already_exists":
     case "email_exists":
-      return "Аккаунт с этой почтой уже есть. Войдите.";
+      return t.auth.errors.exists;
     case "weak_password":
-      return `Слишком простой пароль. Нужно не меньше ${MIN_PASSWORD} символов.`;
+      return t.auth.errors.weak(MIN_PASSWORD);
     case "over_email_send_rate_limit":
     case "over_request_rate_limit":
-      return "Слишком много попыток. Подождите немного и попробуйте снова.";
+      return t.auth.errors.rateLimit;
     case "same_password":
-      return "Новый пароль совпадает со старым.";
+      return t.auth.errors.samePassword;
     case "email_address_invalid":
-      return "Неверный адрес почты.";
+      return t.auth.errors.badEmail;
     default:
       return fallback;
   }
@@ -60,10 +62,12 @@ function Message({ kind, text }: { kind: "error" | "ok"; text: string }) {
 }
 
 export function LoginForm({ linkError }: { linkError: boolean }) {
+  const t = useT();
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState(linkError ? "Ссылка устарела или уже использована. Войдите или запросите новую." : "");
+  // null: формой ещё не пользовались, показываем ошибку ссылки из письма.
+  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function submit(e: React.FormEvent) {
@@ -73,7 +77,7 @@ export function LoginForm({ linkError }: { linkError: boolean }) {
     const { error } = await getSupabase().auth.signInWithPassword({ email: email.trim(), password });
     setBusy(false);
     if (error) {
-      setError(errorText(error.code, "Не удалось войти. Попробуйте ещё раз."));
+      setError(errorText(t, error.code, t.auth.errors.login));
       return;
     }
     router.replace("/");
@@ -81,20 +85,21 @@ export function LoginForm({ linkError }: { linkError: boolean }) {
   }
 
   return (
-    <Shell title="Вход">
+    <Shell title={t.auth.loginTitle}>
       <form onSubmit={submit} className="flex flex-col gap-4">
-        <input className={input} type="email" autoComplete="email" required placeholder="Почта" aria-label="Почта" value={email} onChange={(e) => setEmail(e.target.value)} />
-        <input className={input} type="password" autoComplete="current-password" required placeholder="Пароль" aria-label="Пароль" value={password} onChange={(e) => setPassword(e.target.value)} />
-        <Message kind="error" text={error} />
-        <button className={button} disabled={busy}>{busy ? "Вхожу…" : "Войти"}</button>
+        <input className={input} type="email" autoComplete="email" required placeholder={t.auth.email} aria-label={t.auth.email} value={email} onChange={(e) => setEmail(e.target.value)} />
+        <input className={input} type="password" autoComplete="current-password" required placeholder={t.auth.password} aria-label={t.auth.password} value={password} onChange={(e) => setPassword(e.target.value)} />
+        <Message kind="error" text={error ?? (linkError ? t.auth.errors.linkExpired : "")} />
+        <button className={button} disabled={busy}>{busy ? t.auth.loggingIn : t.auth.login}</button>
       </form>
-      <p className="text-center text-sm"><Link className={link} href="/forgot-password">Забыли пароль?</Link></p>
-      <p className="text-center text-sm text-zinc-500">Нет аккаунта? <Link className={link} href="/signup">Зарегистрироваться</Link></p>
+      <p className="text-center text-sm"><Link className={link} href="/forgot-password">{t.auth.forgot}</Link></p>
+      <p className="text-center text-sm text-zinc-500">{t.auth.noAccount} <Link className={link} href="/signup">{t.auth.signup}</Link></p>
     </Shell>
   );
 }
 
 export function SignupForm() {
+  const t = useT();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
@@ -106,11 +111,11 @@ export function SignupForm() {
     e.preventDefault();
     setError("");
     if (password.length < MIN_PASSWORD) {
-      setError(`Пароль должен быть не короче ${MIN_PASSWORD} символов.`);
+      setError(t.auth.errors.short(MIN_PASSWORD));
       return;
     }
     if (password !== password2) {
-      setError("Пароли не совпадают.");
+      setError(t.auth.errors.mismatch);
       return;
     }
     setBusy(true);
@@ -121,7 +126,7 @@ export function SignupForm() {
     });
     setBusy(false);
     if (error) {
-      setError(errorText(error.code, "Не удалось зарегистрироваться. Попробуйте ещё раз."));
+      setError(errorText(t, error.code, t.auth.errors.signup));
       return;
     }
     setSent(true);
@@ -129,33 +134,33 @@ export function SignupForm() {
 
   if (sent) {
     return (
-      <Shell title="Проверьте почту">
+      <Shell title={t.auth.checkEmailTitle}>
         <p className="text-center text-zinc-600 dark:text-zinc-400">
-          Мы отправили письмо на <b>{email.trim()}</b>. Откройте его и нажмите ссылку, чтобы подтвердить почту.
-          После этого у вас будет 5 бесплатных переводов.
+          {t.auth.sentBefore} <b>{email.trim()}</b>. {t.auth.sentAfter}
         </p>
-        <p className="text-center text-sm text-zinc-500">Письма нет? Проверьте папку «Спам».</p>
-        <p className="text-center text-sm"><Link className={link} href="/login">Ко входу</Link></p>
+        <p className="text-center text-sm text-zinc-500">{t.auth.noLetter}</p>
+        <p className="text-center text-sm"><Link className={link} href="/login">{t.auth.toLogin}</Link></p>
       </Shell>
     );
   }
 
   return (
-    <Shell title="Регистрация">
+    <Shell title={t.auth.signupTitle}>
       <form onSubmit={submit} className="flex flex-col gap-4">
-        <input className={input} type="email" autoComplete="email" required placeholder="Почта" aria-label="Почта" value={email} onChange={(e) => setEmail(e.target.value)} />
-        <input className={input} type="password" autoComplete="new-password" required placeholder={`Пароль (от ${MIN_PASSWORD} символов)`} aria-label="Пароль" value={password} onChange={(e) => setPassword(e.target.value)} />
-        <input className={input} type="password" autoComplete="new-password" required placeholder="Повторите пароль" aria-label="Повторите пароль" value={password2} onChange={(e) => setPassword2(e.target.value)} />
+        <input className={input} type="email" autoComplete="email" required placeholder={t.auth.email} aria-label={t.auth.email} value={email} onChange={(e) => setEmail(e.target.value)} />
+        <input className={input} type="password" autoComplete="new-password" required placeholder={t.auth.passwordMin(MIN_PASSWORD)} aria-label={t.auth.password} value={password} onChange={(e) => setPassword(e.target.value)} />
+        <input className={input} type="password" autoComplete="new-password" required placeholder={t.auth.repeatPassword} aria-label={t.auth.repeatPassword} value={password2} onChange={(e) => setPassword2(e.target.value)} />
         <Message kind="error" text={error} />
-        <button className={button} disabled={busy}>{busy ? "Регистрирую…" : "Зарегистрироваться"}</button>
+        <button className={button} disabled={busy}>{busy ? t.auth.signingUp : t.auth.signup}</button>
       </form>
-      <p className="text-center text-sm text-zinc-500">5 переводов бесплатно после подтверждения почты.</p>
-      <p className="text-center text-sm text-zinc-500">Уже есть аккаунт? <Link className={link} href="/login">Войти</Link></p>
+      <p className="text-center text-sm text-zinc-500">{t.auth.freeAfterConfirm}</p>
+      <p className="text-center text-sm text-zinc-500">{t.auth.haveAccount} <Link className={link} href="/login">{t.auth.login}</Link></p>
     </Shell>
   );
 }
 
 export function ForgotPasswordForm() {
+  const t = useT();
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
   const [sent, setSent] = useState(false);
@@ -170,31 +175,32 @@ export function ForgotPasswordForm() {
     });
     setBusy(false);
     if (error) {
-      setError(errorText(error.code, "Не удалось отправить письмо. Попробуйте ещё раз."));
+      setError(errorText(t, error.code, t.auth.errors.send));
       return;
     }
     setSent(true);
   }
 
   return (
-    <Shell title="Восстановление пароля">
+    <Shell title={t.auth.recoverTitle}>
       {sent ? (
         <p className="text-center text-zinc-600 dark:text-zinc-400">
-          Если аккаунт с почтой <b>{email.trim()}</b> существует, мы отправили на неё ссылку для смены пароля.
+          {t.auth.recoverSent(email.trim())}
         </p>
       ) : (
         <form onSubmit={submit} className="flex flex-col gap-4">
-          <input className={input} type="email" autoComplete="email" required placeholder="Почта" aria-label="Почта" value={email} onChange={(e) => setEmail(e.target.value)} />
+          <input className={input} type="email" autoComplete="email" required placeholder={t.auth.email} aria-label={t.auth.email} value={email} onChange={(e) => setEmail(e.target.value)} />
           <Message kind="error" text={error} />
-          <button className={button} disabled={busy}>{busy ? "Отправляю…" : "Прислать ссылку"}</button>
+          <button className={button} disabled={busy}>{busy ? t.auth.sending : t.auth.sendLink}</button>
         </form>
       )}
-      <p className="text-center text-sm"><Link className={link} href="/login">Ко входу</Link></p>
+      <p className="text-center text-sm"><Link className={link} href="/login">{t.auth.toLogin}</Link></p>
     </Shell>
   );
 }
 
 export function ResetPasswordForm() {
+  const t = useT();
   const router = useRouter();
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
@@ -205,11 +211,11 @@ export function ResetPasswordForm() {
     e.preventDefault();
     setError("");
     if (password.length < MIN_PASSWORD) {
-      setError(`Пароль должен быть не короче ${MIN_PASSWORD} символов.`);
+      setError(t.auth.errors.short(MIN_PASSWORD));
       return;
     }
     if (password !== password2) {
-      setError("Пароли не совпадают.");
+      setError(t.auth.errors.mismatch);
       return;
     }
     setBusy(true);
@@ -218,8 +224,8 @@ export function ResetPasswordForm() {
     if (error) {
       setError(
         error.code === "session_not_found" || error.name === "AuthSessionMissingError"
-          ? "Ссылка устарела. Запросите восстановление пароля ещё раз."
-          : errorText(error.code, "Не удалось сменить пароль. Попробуйте ещё раз."),
+          ? t.auth.errors.resetExpired
+          : errorText(t, error.code, t.auth.errors.change),
       );
       return;
     }
@@ -228,12 +234,12 @@ export function ResetPasswordForm() {
   }
 
   return (
-    <Shell title="Новый пароль">
+    <Shell title={t.auth.newPasswordTitle}>
       <form onSubmit={submit} className="flex flex-col gap-4">
-        <input className={input} type="password" autoComplete="new-password" required placeholder={`Новый пароль (от ${MIN_PASSWORD} символов)`} aria-label="Новый пароль" value={password} onChange={(e) => setPassword(e.target.value)} />
-        <input className={input} type="password" autoComplete="new-password" required placeholder="Повторите пароль" aria-label="Повторите пароль" value={password2} onChange={(e) => setPassword2(e.target.value)} />
+        <input className={input} type="password" autoComplete="new-password" required placeholder={t.auth.newPasswordMin(MIN_PASSWORD)} aria-label={t.auth.newPassword} value={password} onChange={(e) => setPassword(e.target.value)} />
+        <input className={input} type="password" autoComplete="new-password" required placeholder={t.auth.repeatPassword} aria-label={t.auth.repeatPassword} value={password2} onChange={(e) => setPassword2(e.target.value)} />
         <Message kind="error" text={error} />
-        <button className={button} disabled={busy}>{busy ? "Сохраняю…" : "Сохранить пароль"}</button>
+        <button className={button} disabled={busy}>{busy ? t.auth.saving : t.auth.save}</button>
       </form>
     </Shell>
   );

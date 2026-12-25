@@ -1,4 +1,4 @@
-/** Языки, на которые можно переводить с финского. */
+/** Языки, на которые можно переводить речь (распознаётся финская). */
 export const TARGET_LANGUAGES = [
   { code: "ru", label: "Русский", short: "RU", english: "Russian" },
   { code: "en", label: "English", short: "EN", english: "English" },

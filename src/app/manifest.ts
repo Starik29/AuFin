@@ -4,7 +4,7 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: "AuFin — голосовой переводчик",
     short_name: "AuFin",
-    description: "Финская речь → текст и перевод на русский",
+    description: "Речь на языке оригинала → текст и перевод на русский",
     start_url: "/",
     display: "standalone",
     background_color: "#ffffff",

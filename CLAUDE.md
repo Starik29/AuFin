@@ -27,6 +27,15 @@
   text only, no Claude call, same price), show Finnish text, target language.
   /api/translate takes form fields `translate` ("0"/"1") and `target` (code) and
   returns { finnish, translation, status }.
+- User-visible texts never say "финский": use "оригинал / оригинальный" (in every
+  interface language). Recognition itself is still Finnish only.
+- Interface language: ru (default), en, uk, fi. Texts live in src/lib/i18n/*.ts
+  (ru.ts defines the shape; add new texts to all four), read with useT(). Chosen
+  on the start page or in Settings. /admin is Russian only. /api/translate errors
+  return { code, error }; the app shows its own text for the code.
+- Fonts: family and size set separately for original text, translation and
+  interface (src/lib/ui-settings.ts, localStorage "aufin.ui"; font files via
+  next/font in src/app/fonts.ts).
 - Accounts: open sign-up for anyone (Supabase Auth, email + password, email
   confirmation required). Pages: /signup, /login, /forgot-password,
   /reset-password; email links land on /auth/confirm (token_hash or PKCE code).
