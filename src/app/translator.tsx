@@ -26,6 +26,7 @@ import {
 import { balanceLabel, blockedMessage, minutesLeft, type TranslationStatus } from "@/lib/status";
 import { getSupabase } from "@/lib/supabase/client";
 import { supabaseConfigured } from "@/lib/supabase/env";
+import Feedback from "./feedback";
 import { DEFAULT_TARGET, findLanguage, TARGET_LANGUAGES, type TargetCode } from "@/lib/languages";
 
 type Message = {
@@ -694,7 +695,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         </div>
       </header>
 
-      <div className="flex items-center justify-between gap-2 border-b border-zinc-200 px-4 py-1.5 text-xs text-zinc-500 dark:border-zinc-800">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-zinc-200 px-4 py-1.5 text-xs text-zinc-500 dark:border-zinc-800">
         <span className="flex min-w-0 items-center gap-2">
           {status?.is_manager && (
             <Link href="/admin" className="shrink-0 rounded-md bg-zinc-900 px-2 py-0.5 font-medium text-white dark:bg-zinc-100 dark:text-zinc-900">
@@ -702,8 +703,9 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
             </Link>
           )}
           <span className="truncate" title={email}>{email}</span>
+          <Feedback disabled={busy} />
         </span>
-        <span className="whitespace-nowrap">
+        <span>
           {balanceLabel(status)}
           {left !== null && left > 0 && !onlyDaily && <span className="ml-1">(≈{left} мин)</span>}
         </span>

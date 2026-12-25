@@ -43,6 +43,8 @@ type Account = {
   units_total: number;
 };
 
+type FeedbackItem = { id: number; created_at: string; message: string; is_read: boolean; email: string };
+
 /** 1 перевод = 2 минуты записи. */
 const min = (units: number) => units * 2;
 
@@ -60,6 +62,7 @@ const ERRORS: Record<string, string> = {
   cannot_block_self: "Нельзя заблокировать свой аккаунт.",
   target_not_found: "Аккаунт с такой почтой не найден или почта не подтверждена.",
   same_account: "Это ваш аккаунт.",
+  feedback_not_found: "Отзыв не найден.",
 };
 
 function errorText(message: string | undefined): string {
@@ -146,6 +149,7 @@ export default function AdminPanel() {
         </div>
       )}
       {overview && <Stats o={overview} onRefresh={loadOverview} />}
+      <FeedbackList flash={flash} />
       <Accounts myId={myId} flash={flash} onChanged={loadOverview} />
       {overview && <Settings o={overview} flash={flash} onChanged={loadOverview} />}
       <Transfer flash={flash} />
@@ -229,6 +233,62 @@ function Stats({ o, onRefresh }: { o: Overview; onRefresh: () => void }) {
             ))}
           </tbody>
         </table>
+      </div>
+    </Section>
+  );
+}
+
+/* ---------- Отзывы ---------- */
+
+function FeedbackList({ flash }: { flash: (t: string) => void }) {
+  const [data, setData] = useState<{ unread: number; items: FeedbackItem[] } | null>(null);
+  const [failed, setFailed] = useState("");
+
+  const load = useCallback(async () => {
+    const { data, error } = await getSupabase().rpc("admin_feedback");
+    if (error) {
+      setFailed(errorText(error.message));
+      return;
+    }
+    setFailed("");
+    setData(data as { unread: number; items: FeedbackItem[] });
+  }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- load once on mount
+    void load();
+  }, [load]);
+
+  async function setRead(item: FeedbackItem) {
+    const { error } = await getSupabase().rpc("admin_feedback_set_read", { p_id: item.id, p_read: !item.is_read });
+    if (error) flash(errorText(error.message));
+    else await load();
+  }
+
+  return (
+    <Section
+      title={data?.unread ? `Отзывы (новых: ${data.unread})` : "Отзывы"}
+      action={<button onClick={load} className="text-sm text-zinc-500 hover:underline">Обновить</button>}
+    >
+      {failed && <p className="text-sm text-red-700 dark:text-red-400">Не удалось загрузить отзывы. {failed}</p>}
+      {!failed && data === null && <p className="text-sm text-zinc-500">Загрузка…</p>}
+      {data?.items.length === 0 && <p className="text-sm text-zinc-500">Отзывов пока нет.</p>}
+      <div className="flex max-h-[32rem] flex-col gap-2 overflow-y-auto">
+        {data?.items.map((f) => (
+          <article key={f.id} className={card}>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
+              {!f.is_read && <Badge tone="green">новый</Badge>}
+              <a href={`mailto:${f.email}`} className="break-all hover:underline">
+                {f.email}
+              </a>
+              <span>· {formatDate(f.created_at)}</span>
+            </div>
+            <p className="mt-2 whitespace-pre-wrap break-words text-sm">{f.message}</p>
+            <button onClick={() => setRead(f)} className="mt-2 text-xs text-zinc-500 hover:underline">
+              {f.is_read ? "Отметить непрочитанным" : "Отметить прочитанным"}
+            </button>
+          </article>
+        ))}
       </div>
     </Section>
   );
