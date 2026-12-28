@@ -1,3 +1,10 @@
+# AuFin — notes for agents
+
+Before starting any task, read `CLAUDE.md` in this folder, whichever agent you are:
+it holds the project's context, status and decisions. If it is out of date, correct
+it before you start, and update it in the same pull request as your changes. The
+full rule is in its section "Working rule".
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know

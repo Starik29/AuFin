@@ -2,10 +2,62 @@
 
 @AGENTS.md
 
+## Working rule (every agent, every task)
+The owner works on this project from several devices and chats. This file is the
+shared memory between them, so keep it true:
+1. Before starting: `git fetch`, read this file from the latest `main`, then check
+   it against what changed since (recent commits on `main`, open pull requests,
+   supabase/migrations). If something here is out of date, correct it first.
+2. While working: when a change alters behaviour, settings, the database,
+   environment variables or a decision, update this file in the same pull request,
+   including "Status" below.
+3. If the code and this file disagree, the code shows what is live. Fix the file,
+   or ask the owner if it is unclear which one is intended.
+4. Work that is not pushed to GitHub is invisible to other chats: push it to a
+   branch before finishing.
+
+## Status (checked against the repository on 2026-12-28)
+Done and on `main`: accounts, minute billing, free/daily/promo minutes, long
+recordings, four modes, choice of translator (Claude / OpenAI), interface in four
+languages, fonts, account menu, feedback, manager page, abuse limits, offline page.
+
+Not done:
+- Payments. Draft in PR #1 (branch claude/project-thread-abiwbw, written
+  2026-12-21): /buy, /api/checkout, /api/stripe/webhook, table purchases. Do NOT
+  merge it or run its SQL as is. It conflicts with `main` and predates minute
+  billing: it sells "переводы" (20 / 100) and adds them to pack_balance, which is
+  now pack_minutes; its texts are Russian only; its migration number 20261221000000
+  is already taken by long_recordings. Until then the app says buying is coming soon.
+- Prices are not confirmed by the owner. Draft: 40 min EUR 1.49, 200 min EUR 4.99,
+  day pass EUR 1.99, week pass EUR 6.99.
+
+SQL in Supabase is run by hand, so the repository can't show what has been run.
+Ask the owner, then update this list:
+- up to 20261225020000_slot_token.sql: the live site needs them;
+- 20261225030000_minute_billing.sql: not confirmed. Without it 2 minutes are
+  charged per step. Check: the account menu shows trial/pack as "X из Y" once it
+  has been run, a single number before;
+- 20261228000000_modes.sql: not confirmed. Without it "Конспект" returns
+  summary_unavailable and "Субтитры" can hit the old limit of 12 parts per minute.
+
 ## Project
-- Voice translator MVP: record speech (e.g. Finnish), get transcript + Russian translation.
-- Chat lives only in the current session; no history, no database yet.
-- Stack: Next.js (App Router) + TypeScript + Tailwind, PWA, deployed on Vercel.
+- Voice translator MVP: record Finnish speech, get the transcript and a translation
+  (12 target languages, default Russian).
+- The chat lives only in the browser tab (sessionStorage "aufin.chat"): it survives a
+  page refresh and is erased on closing the tab or signing out. The database
+  (Supabase) holds accounts, minutes and feedback, never recordings or translations.
+- Stack: Next.js 16 (App Router) + React 19 + TypeScript + Tailwind 4, PWA, Supabase,
+  deployed on Vercel. Checks: `npm run lint`, `npm run build` (no automated tests).
+
+## Where things are
+- src/app/translator.tsx: start page, chat, recording, modes, settings dialog.
+- src/app/api/translate, api/summary, api/status: server routes.
+- src/lib/translate-text.ts: prompts and calls to Claude / OpenAI;
+  src/lib/translation-slot.ts: one request at a time.
+- src/lib/status.ts: balances and out-of-minutes messages; src/lib/config.ts: limits.
+- src/app/auth-forms.tsx, auth/confirm: accounts; src/app/admin: manager page.
+- src/proxy.ts: refreshes the Supabase session cookies on every request.
+- public/sw.js, public/offline.html: offline page (the only thing cached).
 
 ## Links
 - Production app (permanent URL): https://aufin-psi.vercel.app/
@@ -25,8 +77,9 @@
   the chat header; default Russian; list in src/lib/languages.ts). Settings are
   per device (localStorage "aufin.settings"): translation on/off (off = Finnish
   text only, no Claude call, same price), show Finnish text, target language.
-  /api/translate takes form fields `translate` ("0"/"1") and `target` (code) and
-  returns { finnish, translation, status }.
+  /api/translate takes form fields `audio`, `recording_id`, `seconds`, `context`,
+  `translate` ("0"/"1"), `target` (code), `engine` and `split`, and returns
+  { finnish, translation, pairs, status }.
 - User-visible texts never say "финский": use "оригинал / оригинальный" (in every
   interface language). Recognition itself is still Finnish only.
 - Interface language: ru (default), en, uk, fi. Texts live in src/lib/i18n/*.ts
@@ -43,7 +96,7 @@
 - Chat header: first row = name, total minutes left (headerBalance: sum of all
   sources usable now), avatar; second row = "Копировать" and "Очистить".
 - Accounts: open sign-up for anyone (Supabase Auth, email + password, email
-  confirmation required). Pages: /signup, /login, /forgot-password,
+  confirmation required, password from 8 characters). Pages: /signup, /login, /forgot-password,
   /reset-password; email links land on /auth/confirm (token_hash or PKCE code).
 - Supabase project: West EU (Ireland). Schema lives in supabase/migrations;
   the owner runs new migrations by hand in the SQL Editor.
@@ -60,7 +113,22 @@
 - Long recordings: up to 30 minutes. The browser cuts the recording into parts at
   pauses (relative to the speaker's average loudness) and sends them in order.
   Part length must not affect the price: charge by the recording's total seconds.
-- Modes (switch above the mic, saved in "aufin.settings".mode; MODE_SEGMENTS in
+- Recording behaviour (translator.tsx):
+  - hiding the app, locking the screen or losing the microphone (e.g. a call) stops
+    the recording; what was recorded is still translated;
+  - the screen is kept on while recording (Wake Lock, if the browser supports it);
+  - without internet a banner is shown and recording can't be started;
+  - on 429 the app waits (Retry-After) and retries the part up to 2 times;
+  - each part is sent with the end of the previous original text (800 characters)
+    as context;
+  - tip about "Не беспокоить" can be hidden for good (localStorage "aufin.dndTipHidden").
+- If a part is recognised but its translation fails, the original is shown with an
+  error and that part is not charged. In "Конспект" minutes are charged for
+  recognition, so a failed translation at the end does not return them.
+- "Копировать" copies the whole chat with message times; the original is left out
+  when it is hidden in Settings. There is no copy button on single messages.
+- Look: light and dark theme follow the device; pastel (violet) accents.
+- Modes (switch above the mic, default "sentences", saved in "aufin.settings".mode; MODE_SEGMENTS in
   src/lib/config.ts gives min / short-pause / max seconds per part):
   - subtitles (3-8 s parts): one message, each part's text on a new line;
   - phrases (2-15 s, cut at pauses): each part is its own message;
@@ -69,8 +137,8 @@
   - summary (15-25 s parts, transcription only): after stop the app sends the whole
     text to /api/summary in chunks (SUMMARY_CHUNK_CHARS). Minutes were already
     charged for the recording; rpc claim_summary allows at most 30 chars per
-    recorded second + 500 per recording (recordings.summary_chars), so no extra
-    text can be translated for free.
+    recorded second + 500 per recording (recordings.summary_chars), within 3 hours of
+    the recording, so no extra text can be translated for free.
   Phrases/sentences insert messages before the pending "Слушаю…" placeholder.
   Migration 20261228000000_modes.sql: claim_summary, and begin_translation allows
   30 parts per minute (was 12) for subtitles.
@@ -117,7 +185,7 @@
 - 10 free trial minutes per account, once (not per day).
 - Then one-time purchases via Stripe Checkout (cards, Apple/Google Pay, MobilePay;
   MobilePay has no recurring payments, so no subscriptions):
-  - minute packs (e.g. 40 / 200 minutes, no expiry);
+  - minute packs (planned 40 / 200 minutes, no expiry);
   - time passes (e.g. 1 day / 1 week): 200 minutes per calendar day
     (Europe/Helsinki) for ANY pass, no total cap for the period
     (profiles.pass_until + pass_daily_minutes). Packs have no daily limit.
@@ -151,7 +219,8 @@
   submit_feedback (max 2000 chars, 10 per 24 h per account) -> table feedback.
   Only the manager reads it, in /admin (admin_feedback, admin_feedback_set_read).
   No notification is sent for a new one.
-- Build order: 1) accounts + DB, 2) trial limit + usage tracking, 3) Stripe.
+- Build order: 1) accounts + DB (done), 2) trial limit + usage tracking (done),
+  3) Stripe (draft, see Status).
 
 ## Abuse limits (migrations 20261225010000_abuse_limits.sql, 20261225020000_slot_token.sql)
 - Free trial (app_settings.trial_minutes_new) is granted once per normalized
