@@ -70,7 +70,7 @@ export async function POST(request: Request) {
   const rawSeconds = Number(form.get("seconds"));
   const clientSeconds = Number.isFinite(rawSeconds) && rawSeconds > 0 ? rawSeconds : 0;
 
-  // Один запрос за раз на пользователя и не больше 12 в минуту. Без этого
+  // Один запрос за раз на пользователя и не больше 30 в минуту. Без этого
   // параллельные запросы проходили проверку баланса до того, как первый из них
   // списал перевод, и один оставшийся перевод можно было потратить много раз.
   const slot = await acquireSlot(supabase);
