@@ -5,14 +5,21 @@ export const MAX_RECORDING_SECONDS = 30 * 60;
 export const MAX_AUDIO_BYTES = 4 * 1024 * 1024;
 
 /**
- * Запись режется на части, чтобы перевод появлялся по ходу речи: в паузе после
- * SEGMENT_MIN_SECONDS; после SEGMENT_SHORT_PAUSE_SECONDS годится и короткая пауза;
- * не позже SEGMENT_MAX_SECONDS. Не делать короче ~5 секунд: сервер принимает не больше
- * 12 частей в минуту (begin_translation). На списание минут длина части не влияет.
+ * Запись режется на части, чтобы перевод появлялся по ходу речи. Для каждого режима:
+ * min — раньше не режем; в паузе после min; после shortPause годится и короткая пауза;
+ * max — режем в любом случае. Сервер принимает не больше 30 частей в минуту и по
+ * одной за раз (begin_translation), поэтому min не делать меньше ~2 секунд.
+ * На списание минут длина части не влияет.
  */
-export const SEGMENT_MIN_SECONDS = 15;
-export const SEGMENT_SHORT_PAUSE_SECONDS = 20;
-export const SEGMENT_MAX_SECONDS = 25;
+export const MODE_SEGMENTS = {
+  subtitles: { min: 3, shortPause: 5, max: 8 },
+  phrases: { min: 2, shortPause: 8, max: 15 },
+  sentences: { min: 15, shortPause: 20, max: 25 },
+  summary: { min: 15, shortPause: 20, max: 25 },
+} as const;
+
+/** «Конспект»: после остановки текст переводится кусками не длиннее этого (сервер принимает до 4000). */
+export const SUMMARY_CHUNK_CHARS = 2500;
 
 /**
  * Пользователю и управляющему всё показываем в минутах. Раньше в базе остатки и списания

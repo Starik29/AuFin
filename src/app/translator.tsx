@@ -20,9 +20,8 @@ import type { User } from "@supabase/supabase-js";
 import {
   MAX_AUDIO_BYTES,
   MAX_RECORDING_SECONDS,
-  SEGMENT_MAX_SECONDS,
-  SEGMENT_MIN_SECONDS,
-  SEGMENT_SHORT_PAUSE_SECONDS,
+  MODE_SEGMENTS,
+  SUMMARY_CHUNK_CHARS,
 } from "@/lib/config";
 import { blockedMessage, headerBalance, type TranslationStatus } from "@/lib/status";
 import { getSupabase } from "@/lib/supabase/client";
@@ -47,6 +46,10 @@ type Message = {
   error?: string;
   /** Части записи ещё обрабатываются. */
   pending?: boolean;
+  /** В каком режиме сделана запись (у старых сообщений нет). */
+  mode?: Mode;
+  /** «Конспект»: запись закончена, идёт перевод всего текста. */
+  summarizing?: boolean;
 };
 
 type Phase = "idle" | "recording" | "processing";
@@ -57,8 +60,23 @@ const SETTINGS_KEY = "aufin.settings";
 
 /** Кто переводит: Claude (Anthropic) или OpenAI. Распознавание речи всегда через OpenAI. */
 type Engine = "claude" | "openai";
-type Settings = { showFinnish: boolean; translate: boolean; target: TargetCode; engine: Engine };
-const DEFAULT_SETTINGS: Settings = { showFinnish: true, translate: true, target: DEFAULT_TARGET, engine: "claude" };
+/**
+ * Режим работы (переключатель на главном экране):
+ * - subtitles: короткие куски, перевод дописывается строка за строкой в одно сообщение;
+ * - phrases: кусок до паузы в речи — отдельное сообщение;
+ * - sentences: куски ~20 с, каждое предложение — отдельное сообщение;
+ * - summary: во время записи только распознавание, перевод всего текста после остановки.
+ */
+type Mode = "subtitles" | "phrases" | "sentences" | "summary";
+const MODES: Mode[] = ["subtitles", "phrases", "sentences", "summary"];
+type Settings = { showFinnish: boolean; translate: boolean; target: TargetCode; engine: Engine; mode: Mode };
+const DEFAULT_SETTINGS: Settings = {
+  showFinnish: true,
+  translate: true,
+  target: DEFAULT_TARGET,
+  engine: "claude",
+  mode: "sentences",
+};
 
 function readSettings(): Settings {
   try {
@@ -68,6 +86,7 @@ function readSettings(): Settings {
       translate: raw.translate !== false,
       target: findLanguage(raw.target).code,
       engine: raw.engine === "openai" ? "openai" : "claude",
+      mode: MODES.includes(raw.mode as Mode) ? (raw.mode as Mode) : DEFAULT_SETTINGS.mode,
     };
     // Хотя бы что-то одно должно показываться.
     if (!s.translate) s.showFinnish = true;
@@ -204,7 +223,14 @@ const CONTEXT_CHARS = 800;
 const RATE_LIMIT_RETRIES = 2;
 
 type PartResult =
-  | { kind: "ok"; finnish: string; translation: string; error?: string; status?: TranslationStatus }
+  | {
+      kind: "ok";
+      finnish: string;
+      translation: string;
+      pairs?: { original: string; translation: string }[];
+      error?: string;
+      status?: TranslationStatus;
+    }
   | { kind: "stop"; message: string; status?: TranslationStatus }
   | { kind: "error"; message: string };
 
@@ -250,6 +276,12 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     translate: true,
     target: DEFAULT_TARGET as string,
     engine: "claude" as Engine,
+    mode: DEFAULT_SETTINGS.mode as Mode,
+    lang: undefined as string | undefined,
+    /** «Конспект»: распознанный текст всей записи и ход перевода после остановки. */
+    summaryText: "",
+    summaryStarted: false,
+    summarizing: false,
   });
 
   // Чат живёт только в этой вкладке (sessionStorage): переживает обновление страницы,
@@ -335,7 +367,9 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       form.append("recording_id", r.recordingId);
       form.append("seconds", String(partSeconds));
       form.append("context", JSON.stringify(context));
-      form.append("translate", r.translate ? "1" : "0");
+      // В «Конспекте» части только распознаются: перевод — после остановки.
+      form.append("translate", r.translate && r.mode !== "summary" ? "1" : "0");
+      if (r.mode === "sentences") form.append("split", "1");
       form.append("target", r.target);
       form.append("engine", r.engine);
       try {
@@ -353,6 +387,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         const data = (await res.json()) as {
           finnish?: string;
           translation?: string;
+          pairs?: { original: string; translation: string }[];
           error?: string;
           code?: ApiErrorCode;
           status?: TranslationStatus;
@@ -365,7 +400,14 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
           return { kind: "stop", message: currentT().chat.maxReached, status: data.status };
         }
         if (!res.ok) return { kind: "error", message: errorText || currentT().chat.serverError };
-        return { kind: "ok", finnish: data.finnish ?? "", translation: data.translation ?? "", error: errorText, status: data.status };
+        return {
+          kind: "ok",
+          finnish: data.finnish ?? "",
+          translation: data.translation ?? "",
+          pairs: data.pairs,
+          error: errorText,
+          status: data.status,
+        };
       } catch {
         return { kind: "error", message: currentT().chat.noServer };
       }
@@ -373,18 +415,91 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     [onLogout],
   );
 
+  /**
+   * «Конспект»: перевод всего распознанного текста после остановки записи. Текст
+   * уходит кусками по предложениям; каждый следующий кусок получает предыдущий
+   * оригинал как контекст. Минуты за запись уже списаны: сервер переводит не больше
+   * текста, чем помещается в оплаченную длину записи.
+   */
+  const translateSummary = useCallback(
+    async (messageId: string, text: string) => {
+      const r = rec.current;
+      const chunks: string[] = [];
+      for (const sentence of text.split(/(?<=[.!?…])\s+(?=\S)/u)) {
+        const last = chunks.at(-1);
+        if (last !== undefined && last.length + sentence.length + 1 <= SUMMARY_CHUNK_CHARS) {
+          chunks[chunks.length - 1] = `${last} ${sentence}`;
+        } else {
+          // Очень длинное «предложение» без точек режем по длине.
+          for (let i = 0; i < sentence.length; i += SUMMARY_CHUNK_CHARS) chunks.push(sentence.slice(i, i + SUMMARY_CHUNK_CHARS));
+        }
+      }
+      let previous = "";
+      for (const chunk of chunks) {
+        const body = JSON.stringify({
+          recording_id: r.recordingId,
+          text: chunk,
+          context: previous.slice(-1000),
+          target: r.target,
+          engine: r.engine,
+        });
+        let error = "";
+        let translation = "";
+        try {
+          let res: Response | null = null;
+          for (let attempt = 0; attempt <= RATE_LIMIT_RETRIES; attempt++) {
+            res = await fetch("/api/summary", { method: "POST", headers: { "content-type": "application/json" }, body });
+            if (res.status !== 429) break;
+            const wait = Math.min(Number(res.headers.get("Retry-After")) || 5, 60);
+            await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+          }
+          if (res?.status === 401) {
+            onLogout();
+            return;
+          }
+          const data = (await res!.json()) as { translation?: string; code?: ApiErrorCode; error?: string };
+          translation = data.translation ?? "";
+          if (!res!.ok || !translation) error = (data.code && currentT().api[data.code]) || data.error || currentT().chat.partFailed;
+        } catch {
+          error = currentT().chat.noServer;
+        }
+        if (error) {
+          rec.current.gotError = true;
+          updateMessage(messageId, (m) => ({ ...m, error }));
+          return;
+        }
+        updateMessage(messageId, (m) => ({ ...m, translation: [m.translation, translation].filter(Boolean).join(" ") }));
+        previous = chunk;
+      }
+    },
+    [onLogout, updateMessage],
+  );
+
   const finishIfIdle = useCallback(() => {
     const r = rec.current;
-    if (r.stopping && r.inFlight === 0 && !r.recorder) {
-      if (!r.gotText && !r.gotError && !r.aborted) {
-        setNotice(currentT().chat.noSpeech);
-        setTimeout(() => setNotice(""), 5000);
-      }
-      updateMessage(r.messageId, (m) => ({ ...m, pending: false }));
-      setMessages((prev) => prev.filter((m) => m.id !== r.messageId || m.finnish || m.error));
-      setPhase("idle");
+    if (!r.stopping || r.inFlight !== 0 || r.recorder || r.summarizing) return;
+    // «Конспект»: все части распознаны — переводим весь текст разом.
+    if (r.mode === "summary" && r.translate && r.summaryText && !r.summaryStarted) {
+      r.summaryStarted = true;
+      r.summarizing = true;
+      const messageId = r.messageId;
+      updateMessage(messageId, (m) => ({ ...m, summarizing: true }));
+      void translateSummary(messageId, r.summaryText).finally(() => {
+        if (rec.current.messageId !== messageId) return;
+        rec.current.summarizing = false;
+        updateMessage(messageId, (m) => ({ ...m, summarizing: false }));
+        finishIfIdle();
+      });
+      return;
     }
-  }, [updateMessage]);
+    if (!r.gotText && !r.gotError && !r.aborted) {
+      setNotice(currentT().chat.noSpeech);
+      setTimeout(() => setNotice(""), 5000);
+    }
+    updateMessage(r.messageId, (m) => ({ ...m, pending: false }));
+    setMessages((prev) => prev.filter((m) => m.id !== r.messageId || m.finnish || m.error));
+    setPhase("idle");
+  }, [updateMessage, translateSummary]);
 
   const releaseAudio = useCallback(() => {
     const r = rec.current;
@@ -416,13 +531,40 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         if (result.kind !== "error" && result.status) setStatus(result.status);
         if (result.kind === "ok") {
           if (result.finnish) {
-            rec.current.gotText = true;
-            updateMessage(messageId, (m) => ({
-              ...m,
-              finnish: [m.finnish, result.finnish].filter(Boolean).join(" "),
-              translation: [m.translation, result.translation].filter(Boolean).join(" "),
-              error: result.translation || !rec.current.translate ? m.error : result.error || currentT().chat.partFailed,
-            }));
+            const r = rec.current;
+            r.gotText = true;
+            const failed = !result.translation && r.translate && r.mode !== "summary";
+            const error = failed ? result.error || currentT().chat.partFailed : undefined;
+            if (r.mode === "phrases" || r.mode === "sentences") {
+              // Каждая фраза или предложение — отдельное сообщение перед строкой «Слушаю…».
+              const time = new Date().toLocaleTimeString(currentT().locale, { hour: "2-digit", minute: "2-digit" });
+              const pairs = result.pairs?.length
+                ? result.pairs
+                : [{ original: result.finnish, translation: result.translation }];
+              const added: Message[] = pairs.map((pair, i) => ({
+                id: crypto.randomUUID(),
+                time,
+                finnish: pair.original,
+                translation: pair.translation,
+                lang: r.lang,
+                mode: r.mode,
+                error: i === pairs.length - 1 ? error : undefined,
+              }));
+              setMessages((prev) => {
+                const at = prev.findIndex((m) => m.id === messageId);
+                return at < 0 ? [...prev, ...added] : [...prev.slice(0, at), ...added, ...prev.slice(at)];
+              });
+            } else {
+              // Субтитры — новой строкой; конспект — сплошным текстом.
+              const sep = r.mode === "subtitles" ? "\n" : " ";
+              if (r.mode === "summary") r.summaryText = [r.summaryText, result.finnish].filter(Boolean).join(" ");
+              updateMessage(messageId, (m) => ({
+                ...m,
+                finnish: [m.finnish, result.finnish].filter(Boolean).join(sep),
+                translation: [m.translation, result.translation].filter(Boolean).join(sep),
+                error: error ?? m.error,
+              }));
+            }
           }
         } else if (result.kind === "stop") {
           // Минуты закончились или достигнут предел: останавливаем запись, переведённое остаётся.
@@ -549,8 +691,9 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       r.silenceMs = quiet ? r.silenceMs + MONITOR_MS : 0;
     }
     const segment = (now - r.segmentStartedAt) / 1000;
-    const pauseMs = segment >= SEGMENT_SHORT_PAUSE_SECONDS ? SHORT_PAUSE_MS : PAUSE_MS;
-    if ((segment >= SEGMENT_MIN_SECONDS && r.silenceMs >= pauseMs) || segment >= SEGMENT_MAX_SECONDS) {
+    const cut = MODE_SEGMENTS[r.mode];
+    const pauseMs = segment >= cut.shortPause ? SHORT_PAUSE_MS : PAUSE_MS;
+    if ((segment >= cut.min && r.silenceMs >= pauseMs) || segment >= cut.max) {
       cutSegment();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -596,7 +739,15 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     const language = findLanguage(settings.target);
     setMessages((prev) => [
       ...prev,
-      { id, time, finnish: "", translation: "", lang: settings.translate ? language.short : undefined, pending: true },
+      {
+        id,
+        time,
+        finnish: "",
+        translation: "",
+        lang: settings.translate ? language.short : undefined,
+        pending: true,
+        mode: settings.mode,
+      },
     ]);
 
     rec.current = {
@@ -619,6 +770,11 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       translate: settings.translate,
       target: language.code,
       engine: settings.engine,
+      mode: settings.mode,
+      lang: settings.translate ? language.short : undefined,
+      summaryText: "",
+      summaryStarted: false,
+      summarizing: false,
     };
     startSegment();
     followText();
@@ -769,7 +925,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
             {showsFinnish(m, settings) && (
               <p
                 style={textStyle(fonts.original)}
-                className={`break-words ${m.translation ? "text-zinc-600 dark:text-zinc-400" : "text-zinc-900 dark:text-zinc-100"}`}
+                className={`whitespace-pre-line break-words ${m.translation ? "text-zinc-600 dark:text-zinc-400" : "text-zinc-900 dark:text-zinc-100"}`}
               >
                 {m.finnish}
               </p>
@@ -781,12 +937,16 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
                 className={`break-words text-zinc-900 dark:text-zinc-100 ${showsFinnish(m, settings) ? "mt-2" : ""}`}
               >
                 <span className="mr-1 text-xs font-semibold text-zinc-500">{m.lang ?? "RU"}</span>
-                {m.translation}
+                {m.mode === "subtitles" ? <SubtitleLines text={m.translation} /> : m.translation}
               </p>
             )}
             {m.pending && (
               <p className="mt-2 animate-pulse text-sm text-zinc-500">
-                {m.finnish
+                {m.summarizing
+                  ? t.chat.summaryTranslating
+                  : m.mode === "summary" && m.lang
+                    ? t.chat.summaryListening
+                    : m.finnish
                   ? m.lang
                     ? t.chat.translatingMore
                     : t.chat.transcribingMore
@@ -824,13 +984,31 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
             </div>
           </div>
         )}
+        <div role="radiogroup" aria-label={t.chat.modeTitle} className="grid w-full grid-cols-4 gap-1 rounded-xl bg-zinc-100 p-1 dark:bg-zinc-900">
+          {MODES.map((mode) => (
+            <button
+              key={mode}
+              role="radio"
+              aria-checked={settings.mode === mode}
+              disabled={busy}
+              onClick={() => changeSettings({ ...settings, mode })}
+              className={`rounded-lg px-1 py-1.5 text-xs leading-tight font-medium transition disabled:opacity-50 ${
+                settings.mode === mode
+                  ? "bg-white text-zinc-900 shadow-sm dark:bg-zinc-700 dark:text-zinc-100"
+                  : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+              }`}
+            >
+              {t.chat.modes[mode]}
+            </button>
+          ))}
+        </div>
         <div className="min-h-5 text-center text-sm text-zinc-500" aria-live="polite">
           {notice ||
             (phase === "recording"
               ? t.chat.recording(formatSeconds(seconds), formatSeconds(MAX_RECORDING_SECONDS))
               : phase === "processing"
                 ? t.chat.processing
-                : "")}
+                : t.chat.modeHints[settings.mode])}
         </div>
         <button
           onClick={phase === "recording" ? stopRecording : start}
@@ -853,6 +1031,20 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
         </button>
       </footer>
     </div>
+  );
+}
+
+/** Субтитры: последняя строка яркая, предыдущие приглушены. */
+function SubtitleLines({ text }: { text: string }) {
+  const lines = text.split("\n");
+  return (
+    <>
+      {lines.map((line, i) => (
+        <span key={i} className={`block ${i === lines.length - 1 ? "" : "text-zinc-500 dark:text-zinc-400"}`}>
+          {line}
+        </span>
+      ))}
+    </>
   );
 }
 

@@ -57,11 +57,23 @@
   successful part (silence is billed too). No service-role key is used.
 - Database: Supabase Postgres, EU region, RLS on every table. No translation
   history stored (chat stays in the browser session only).
-- Long recordings: up to 30 minutes. The browser cuts the recording into parts
-  at pauses between 15 and 25 s (from 20 s a shorter pause is enough, hard cut at 25 s;
-  SEGMENT_* in src/lib/config.ts) and sends them in order; each part's text is appended
-  live to the same chat message. A pause is relative to the speaker's average loudness.
+- Long recordings: up to 30 minutes. The browser cuts the recording into parts at
+  pauses (relative to the speaker's average loudness) and sends them in order.
   Part length must not affect the price: charge by the recording's total seconds.
+- Modes (switch above the mic, saved in "aufin.settings".mode; MODE_SEGMENTS in
+  src/lib/config.ts gives min / short-pause / max seconds per part):
+  - subtitles (3-8 s parts): one message, each part's text on a new line;
+  - phrases (2-15 s, cut at pauses): each part is its own message;
+  - sentences (15-25 s): /api/translate with split=1 translates numbered sentences
+    and returns `pairs`; each sentence is its own message;
+  - summary (15-25 s parts, transcription only): after stop the app sends the whole
+    text to /api/summary in chunks (SUMMARY_CHUNK_CHARS). Minutes were already
+    charged for the recording; rpc claim_summary allows at most 30 chars per
+    recorded second + 500 per recording (recordings.summary_chars), so no extra
+    text can be translated for free.
+  Phrases/sentences insert messages before the pending "Слушаю…" placeholder.
+  Migration 20261228000000_modes.sql: claim_summary, and begin_translation allows
+  30 parts per minute (was 12) for subtitles.
 - Chat scrolling: src/app/use-follow-scroll.ts glides down to new text, keeps the
   translation still while the original above it grows, and stops if the user scrolls up.
 - Everything users and the manager see (balances, limits, charges, messages) is in
@@ -150,7 +162,7 @@
   the profile with trial_minutes = 0; grant_trial adds the trial on confirm.
   Promo grants (grant_free_minutes, admin_update_user) are not affected.
 - One /api/translate request in flight per user (table translation_slots,
-  no browser access; 90 s safety timeout) and max 12 requests per minute (table translation_attempts,
+  no browser access; 90 s safety timeout) and max 30 requests per minute (table translation_attempts,
   kept 1 day). Admins skip both. Closes the race where parallel requests all
   passed recording_precheck before the first one was charged.
 - Sign-up rate per IP is Supabase's built-in limit (Authentication -> Rate Limits).
