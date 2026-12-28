@@ -75,7 +75,12 @@
   src/lib/legacy-units.ts lets the site run on the old schema; both can be removed
   once the owner has run the SQL and the new site is live.
 - Speech-to-text: OpenAI (check current transcribe model, older ones are being retired).
-- Translation: Anthropic Claude.
+- Translation: chosen per device in Settings ("Переводчик", form field `engine`
+  = "claude" | "openai"): Claude (default, claude-opus-5-5) or OpenAI (Responses
+  API, model OPENAI_TRANSLATE_MODEL, default gpt-5.5 - not checked against
+  OpenAI's docs, which the sandbox can't reach). With OpenAI chosen,
+  ANTHROPIC_API_KEY is not needed. Speech-to-text is always OpenAI (the Claude
+  API has no audio input).
 - API keys live only in Vercel environment variables, never in code or chat.
 
 ## Environment variables (set in Vercel)
@@ -90,6 +95,7 @@
   forms stop working.
 - `ACCESS_CODE` is no longer used (replaced by accounts); can be deleted.
 - `OPENAI_TRANSCRIBE_MODEL` (optional, default `gpt-transcribe`).
+- `OPENAI_TRANSLATE_MODEL` (optional, default `gpt-5.5`): OpenAI model for translation.
 - `/api/status` reports only whether each is set (true/false).
 - Gotcha: team-level "Shared" env vars in Vercel are NOT visible to the project
   until linked to it (or added in the project's own settings). Any env change

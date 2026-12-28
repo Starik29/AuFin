@@ -55,8 +55,10 @@ const CHAT_KEY = "aufin.chat";
 /** Настройки отображения и перевода (localStorage, на этом устройстве). */
 const SETTINGS_KEY = "aufin.settings";
 
-type Settings = { showFinnish: boolean; translate: boolean; target: TargetCode };
-const DEFAULT_SETTINGS: Settings = { showFinnish: true, translate: true, target: DEFAULT_TARGET };
+/** Кто переводит: Claude (Anthropic) или OpenAI. Распознавание речи всегда через OpenAI. */
+type Engine = "claude" | "openai";
+type Settings = { showFinnish: boolean; translate: boolean; target: TargetCode; engine: Engine };
+const DEFAULT_SETTINGS: Settings = { showFinnish: true, translate: true, target: DEFAULT_TARGET, engine: "claude" };
 
 function readSettings(): Settings {
   try {
@@ -65,6 +67,7 @@ function readSettings(): Settings {
       showFinnish: raw.showFinnish !== false,
       translate: raw.translate !== false,
       target: findLanguage(raw.target).code,
+      engine: raw.engine === "openai" ? "openai" : "claude",
     };
     // Хотя бы что-то одно должно показываться.
     if (!s.translate) s.showFinnish = true;
@@ -246,6 +249,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
     wakeLock: null as WakeLockSentinel | null,
     translate: true,
     target: DEFAULT_TARGET as string,
+    engine: "claude" as Engine,
   });
 
   // Чат живёт только в этой вкладке (sessionStorage): переживает обновление страницы,
@@ -333,6 +337,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       form.append("context", JSON.stringify(context));
       form.append("translate", r.translate ? "1" : "0");
       form.append("target", r.target);
+      form.append("engine", r.engine);
       try {
         let res = await fetch("/api/translate", { method: "POST", body: form });
         // Накопилась очередь и сработал лимит частоты: ждём и повторяем, чтобы не потерять текст.
@@ -613,6 +618,7 @@ function Chat({ email, onLogout }: { email: string; onLogout: () => void }) {
       queue: Promise.resolve(),
       translate: settings.translate,
       target: language.code,
+      engine: settings.engine,
     };
     startSegment();
     followText();
@@ -903,6 +909,21 @@ function SettingsDialog({
               checked={settings.translate}
               onChange={(e) => onChange({ ...settings, translate: e.target.checked })}
             />
+          </label>
+          <label className={`${row} ${settings.translate ? "" : "opacity-50"}`}>
+            <span>
+              {t.settings.engine}
+              <span className="block text-xs text-zinc-500">{t.settings.engineHint}</span>
+            </span>
+            <select
+              className="rounded-lg border border-zinc-300 bg-white px-2 py-1.5 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+              value={settings.engine}
+              disabled={!settings.translate}
+              onChange={(e) => onChange({ ...settings, engine: e.target.value === "openai" ? "openai" : "claude" })}
+            >
+              <option value="claude">Claude</option>
+              <option value="openai">OpenAI</option>
+            </select>
           </label>
           <label className={`${row} ${settings.translate ? "" : "opacity-50"}`}>
             <span>{t.settings.target}</span>

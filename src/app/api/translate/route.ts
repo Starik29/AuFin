@@ -10,6 +10,11 @@ export const maxDuration = 60;
 
 const TRANSCRIBE_MODEL = process.env.OPENAI_TRANSCRIBE_MODEL || "gpt-transcribe";
 const TRANSLATE_MODEL = "claude-opus-5-5";
+/** Модель OpenAI для перевода; можно заменить переменной OPENAI_TRANSLATE_MODEL в Vercel. */
+const OPENAI_TRANSLATE_MODEL = process.env.OPENAI_TRANSLATE_MODEL || "gpt-5.5";
+
+/** Переводчик, выбранный в настройках: Claude (Anthropic) или OpenAI. */
+type Engine = "claude" | "openai";
 
 function systemPrompt(language: string): string {
   return `You are a professional Finnish-to-${language} interpreter.
@@ -154,7 +159,8 @@ async function processPart(
   // Настройки пользователя: нужен ли перевод и на какой язык.
   const wantTranslation = form.get("translate") !== "0";
   const language = findLanguage(String(form.get("target") ?? ""));
-  if (wantTranslation && !process.env.ANTHROPIC_API_KEY) {
+  const engine: Engine = form.get("engine") === "openai" ? "openai" : "claude";
+  if (wantTranslation && engine === "claude" && !process.env.ANTHROPIC_API_KEY) {
     return fail(500, "anthropic_key_missing");
   }
 
@@ -220,40 +226,62 @@ async function processPart(
     return Response.json({ finnish, translation: "", status: await charge() });
   }
 
-  // 2. Перевод на выбранный язык
+  // 2. Перевод на выбранный язык выбранным переводчиком
+  const contextBlock = context.length
+    ? `Earlier in this conversation (context only):\n<context>\n${context.join("\n")}\n</context>\n\n`
+    : "";
+  const prompt = `${contextBlock}Translate this Finnish transcript into ${language.english}:\n<transcript>\n${finnish}\n</transcript>`;
+
   let translation: string;
-  try {
-    const anthropic = new Anthropic();
-    const contextBlock = context.length
-      ? `Earlier in this conversation (context only):\n<context>\n${context.join("\n")}\n</context>\n\n`
-      : "";
-    const response = await anthropic.beta.messages.create({
-      model: TRANSLATE_MODEL,
-      max_tokens: 4000,
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
-      output_config: { effort: "low" },
-      system: systemPrompt(language.english),
-      messages: [
-        {
-          role: "user",
-          content: `${contextBlock}Translate this Finnish transcript into ${language.english}:\n<transcript>\n${finnish}\n</transcript>`,
-        },
-      ],
-    });
-    if (response.stop_reason === "refusal") {
-      return Response.json({ finnish, translation: "", ...apiError("translate_refused") });
+  if (engine === "openai") {
+    try {
+      const openai = new OpenAI();
+      const response = await openai.responses.create({
+        model: OPENAI_TRANSLATE_MODEL,
+        instructions: systemPrompt(language.english),
+        input: prompt,
+        max_output_tokens: 4000,
+      });
+      translation = response.output_text.trim();
+    } catch (error) {
+      console.error("OpenAI translation failed", error);
+      if (error instanceof OpenAI.AuthenticationError) {
+        return Response.json({ finnish, translation: "", ...apiError("openai_key_rejected") });
+      }
+      if (error instanceof OpenAI.RateLimitError) {
+        return Response.json({ finnish, translation: "", ...apiError("openai_limit") });
+      }
+      if (error instanceof OpenAI.NotFoundError) {
+        return Response.json({ finnish, translation: "", ...apiError("openai_model_missing") });
+      }
+      return Response.json({ finnish, translation: "", ...apiError("translate_failed") });
     }
-    translation = response.content
-      .flatMap((block) => (block.type === "text" ? [block.text] : []))
-      .join("")
-      .trim();
-  } catch (error) {
-    console.error("Translation failed", error);
-    if (error instanceof Anthropic.AuthenticationError) {
-      return Response.json({ finnish, translation: "", ...apiError("anthropic_key_rejected") });
+  } else {
+    try {
+      const anthropic = new Anthropic();
+      const response = await anthropic.beta.messages.create({
+        model: TRANSLATE_MODEL,
+        max_tokens: 4000,
+        betas: ["server-side-fallback-2026-07-01"],
+        fallbacks: "default",
+        output_config: { effort: "low" },
+        system: systemPrompt(language.english),
+        messages: [{ role: "user", content: prompt }],
+      });
+      if (response.stop_reason === "refusal") {
+        return Response.json({ finnish, translation: "", ...apiError("translate_refused") });
+      }
+      translation = response.content
+        .flatMap((block) => (block.type === "text" ? [block.text] : []))
+        .join("")
+        .trim();
+    } catch (error) {
+      console.error("Translation failed", error);
+      if (error instanceof Anthropic.AuthenticationError) {
+        return Response.json({ finnish, translation: "", ...apiError("anthropic_key_rejected") });
+      }
+      return Response.json({ finnish, translation: "", ...apiError("translate_failed") });
     }
-    return Response.json({ finnish, translation: "", ...apiError("translate_failed") });
   }
 
   // Перевод получен: учитываем время этой части и возвращаем новый баланс.
